@@ -11,7 +11,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from . import db
 
-SECRET_KEYS = {"anthropic_key", "openai_key", "elevenlabs_key", "fal_key", "google_client_secret",
+SECRET_KEYS = {"anthropic_key", "openai_key", "codex_key", "elevenlabs_key", "fal_key", "google_client_secret",
                "telegram_token", "render_node_token"}
 INTERNAL = {"admin_hash", "mcp_token", "session_key"}
 
@@ -22,6 +22,7 @@ DEFAULTS = {
     "languages": ["vi"], "report_language": "vi", "niche": "", "forbidden": "",
     # bộ não
     "ai_provider": "none", "ai_model": "claude-opus-5-6", "ai_effort": "medium", "ai_research": True,
+    "claude_auth": "plan", "codex_auth": "plan", "codex_model": "gpt-6.2-sol", "codex_key": "",
     "anthropic_key": "", "openai_key": "", "openai_base": "https://api.openai.com/v1",
     # giọng đọc
     "elevenlabs_key": "", "elevenlabs_model": "eleven_v4", "voices": {},
@@ -82,7 +83,8 @@ def put(key: str, value) -> None:
 _RANGES = {"report_hour": (0, 23), "publish_hour": (0, 23), "videos_per_week": (1, 21), "ai_clips_per_video": (0, 10),
            "cap_ai_calls": (0, 5000), "cap_ai_usd": (0, 10000), "cap_voice_chars": (0, 10_000_000), "cap_ai_clips": (0, 500)}
 _CHOICES = {"privacy": ("public", "unlisted", "private"), "ai_effort": ("low", "medium", "high", "xhigh", "max"),
-            "ai_provider": ("none", "anthropic", "claude_cli", "openai", "mcp", "demo")}
+            "ai_provider": ("none", "claude_agent", "codex", "anthropic", "openai", "mcp", "demo"),
+            "claude_auth": ("plan", "key"), "codex_auth": ("plan", "key")}
 
 
 def validate(key: str, v):
@@ -159,5 +161,8 @@ def bootstrap() -> None:
         set_password(pw)
         if not env:
             print(f"\n*** Mật khẩu trang quản lý (chỉ hiện một lần): {pw}\n", flush=True)
+    if get("ai_provider") == "claude_cli":  # tên cũ trước khi dùng Claude Agent SDK
+        put("ai_provider", "claude_agent")
+        put("claude_auth", "plan")
     if not get("mcp_token"):
         put("mcp_token", secrets.token_urlsafe(32))

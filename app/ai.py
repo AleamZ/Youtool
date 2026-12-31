@@ -3,9 +3,11 @@ import json
 import os
 import subprocess
 import tempfile
+import time
+from pathlib import Path
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from . import config, db
 
@@ -24,6 +26,9 @@ class AIError(Exception):
 
 # USD per 1M tokens (input, output). An unknown model is counted at the highest rate so caps stay safe.
 PRICES = {"claude-opus-5-6": (4, 20), "claude-sonnet-5-6": (2, 10), "claude-haiku-5-5": (0.5, 2.5), "claude-fable-5-2": (8, 40)}
+# Codex: (input, cached input, output)
+CODEX_PRICES = {"gpt-6.3-astra": (8, .4, 40), "gpt-6.2-astra": (8, .4, 40), "gpt-6.2-sol": (2, .1, 10), "gpt-6.1-sol": (2, .1, 10),
+                "gpt-6.1-terra": (1, .05, 5), "gpt-6-luna": (.1, .01, .5)}
 
 
 def used(provider: str) -> dict:
@@ -32,7 +37,6 @@ def used(provider: str) -> dict:
 
 
 def record(provider: str, units: float, usd: float, note: str = "") -> None:
-    import time
     db.run("INSERT INTO usage(ts,day,provider,units,usd,note) VALUES(?,?,?,?,?,?)", time.time(), config.today(), provider, units, usd, note)
 
 
@@ -60,10 +64,24 @@ def ask(schema: type[BaseModel], system: str, prompt: str, note: str) -> BaseMod
     raise AIError(f"AI trả về dữ liệu không hợp lệ cho '{note}'")
 
 
+class Ping(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ok: bool
+
+
+def test() -> str:
+    """One tiny real call, so the owner knows the sign-in or key works before starting."""
+    if config.get("ai_provider") in ("none", "mcp", "demo"):
+        raise ValueError("Cách kết nối này không cần kiểm tra")
+    t = time.time()
+    ask(Ping, "Bạn đang được kiểm tra kết nối.", "Trả về JSON với ok = true.", "kiểm tra kết nối")
+    return f"Kết nối tốt, trả lời sau {time.time() - t:.0f} giây"
+
+
 def research(topic: str) -> str:
     """Web research before scripting. Returns '' when the provider can't search."""
     provider = config.get("ai_provider")
-    if not config.get("ai_research") or provider not in ("anthropic", "claude_cli"):
+    if not config.get("ai_research") or provider not in ("anthropic", "claude_agent", "codex"):
         return ""
     check_cap()
     system = ("Bạn là người kiểm chứng thông tin cho kênh YouTube. Tìm nguồn gốc đáng tin, ghi từng dữ kiện kèm URL. "
@@ -79,7 +97,7 @@ def _strip(t: str) -> str:
 
 
 def _call(provider, system, prompt, schema, note) -> str:
-    return {"anthropic": _anthropic, "claude_cli": _claude_cli, "openai": _openai}[provider](system, prompt, schema, note)
+    return {"anthropic": _anthropic, "claude_agent": _claude_agent, "codex": _codex, "openai": _openai}[provider](system, prompt, schema, note)
 
 
 def _anthropic(system, prompt, schema, note) -> str:
@@ -115,28 +133,147 @@ def _anthropic(system, prompt, schema, note) -> str:
     return texts[-1] if schema else "".join(texts)
 
 
-def _claude_cli(system, prompt, schema, note) -> str:
-    """Uses the owner's own signed-in Claude Code. This tool never sees or stores that login."""
-    cmd = ["claude", "-p", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "",
-           "--system-prompt", system, "--model", config.get("ai_model"), "--effort", config.get("ai_effort")]
-    cmd += ["--tools", ""] if schema else ["--tools", "WebSearch", "--allowedTools", "WebSearch"]
-    if schema:
-        cmd += ["--json-schema", json.dumps(schema.model_json_schema())]
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "YOUTOOL_"))}
+CLAUDE_KEEP = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH")
+
+
+def clean_env() -> dict:
+    """What a helper program may see: no keys and nothing of ours, so the chosen sign-in is the only one in play."""
+    hide = ("ANTHROPIC_", "CLAUDE", "OPENAI_", "CODEX_API", "CODEX_ACCESS", "YOUTOOL_")
+    return {k: v for k, v in os.environ.items() if k in CLAUDE_KEEP or not k.startswith(hide)}
+
+
+def claude_path() -> str:
     try:
-        with tempfile.TemporaryDirectory() as d:
-            p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=900, cwd=d, env=env)
-    except FileNotFoundError:
-        raise AIError("Chưa cài Claude Code trên máy chủ") from None
-    except subprocess.TimeoutExpired:
-        raise AIError("Claude Code chạy quá 15 phút") from None
-    res = db.loads(p.stdout, {})
-    record("ai", 0, 0, note + " (gói Claude)")
-    if p.returncode or not isinstance(res, dict) or res.get("is_error"):
-        msg = (res.get("result") if isinstance(res, dict) else "") or p.stderr or "lỗi không rõ"
-        raise AIError("Claude Code: " + str(msg)[:300])
-    so = res.get("structured_output")
-    return json.dumps(so) if schema and so is not None else str(res.get("result", ""))
+        import claude_agent_sdk
+    except ImportError:
+        raise AIError("Chưa cài Claude Agent. Hãy chạy lại lệnh cài requirements.txt") from None
+    p = Path(claude_agent_sdk.__file__).parent / "_bundled" / ("claude.exe" if os.name == "nt" else "claude")
+    if not p.exists():
+        raise AIError("Gói Claude Agent thiếu chương trình đi kèm")
+    return str(p)
+
+
+def _explain(which: str, plan: bool, msg: str) -> str:
+    name, low = {"claude": "Claude Agent", "codex": "Codex"}[which], msg.lower()
+    if any(x in low for x in ("signed in", "logged in", "login", "authentication", "unauthorized", "401", "api key")):
+        return f"{name}: " + (f"chưa đăng nhập hoặc phiên đã hết hạn. Hãy chạy lệnh: python -m app.login {which}" if plan else f"API key không dùng được ({msg[:200]})")
+    return f"{name}: {msg[:300]}"
+
+
+def _claude_agent(system, prompt, schema, note) -> str:
+    """Claude Agent SDK, signed in by the owner through Claude Code itself or paid with an API key."""
+    import asyncio
+    exe = claude_path()
+    import claude_agent_sdk as sdk
+    plan = config.get("claude_auth") == "plan"
+    if not plan and not config.get("anthropic_key"):
+        raise AIError("Chưa nhập Claude API key")
+    # SDK luôn trộn thêm môi trường của tiến trình cha, nên biến không được dùng phải ghi đè bằng chuỗi rỗng.
+    keep = clean_env()
+    env = {k: "" for k in os.environ if k not in keep and k != "CLAUDE_CODE_ENTRYPOINT"}
+    env["CLAUDE_CODE_MAX_RETRIES"] = "3"
+    if not plan:
+        env["ANTHROPIC_API_KEY"] = config.get("anthropic_key")
+
+    async def go(folder):
+        opts = sdk.ClaudeAgentOptions(
+            system_prompt=system, model=config.get("ai_model"), effort=config.get("ai_effort"), cwd=folder, env=env, cli_path=exe,
+            tools=[] if schema else ["WebSearch"], allowed_tools=[] if schema else ["WebSearch"], permission_mode="dontAsk",
+            setting_sources=[], skills=[], strict_mcp_config=True, extra_args={"no-session-persistence": None},
+            max_budget_usd=None if plan else max(0.01, config.get("cap_ai_usd") - used("ai")["usd"]),
+            output_format={"type": "json_schema", "schema": schema.model_json_schema()} if schema else None)
+        res = None
+        try:
+            async with asyncio.timeout(900):
+                async for m in sdk.query(prompt=prompt, options=opts):
+                    if isinstance(m, sdk.ResultMessage):
+                        res = m
+        except TimeoutError:
+            raise AIError("Claude Agent chạy quá 15 phút") from None
+        except Exception as e:  # SDK ném lỗi sau khi đã trả kết quả lỗi; kết quả đó nói rõ hơn
+            if res is None:
+                raise AIError(_explain("claude", plan, str(e))) from e
+        return res
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        res = asyncio.run(go(d))
+    if res is None:
+        record("ai", 0, 0, note)
+        raise AIError("Claude Agent không trả về kết quả")
+    u = res.usage or {}
+    tokens = sum(u.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    record("ai", tokens, 0 if plan else res.total_cost_usd or 0, note + (" (gói Claude)" if plan else ""))
+    if res.is_error or res.subtype != "success":
+        raise AIError(_explain("claude", plan, str(res.result or "; ".join(res.errors or []) or res.subtype)))
+    if schema:
+        if res.structured_output is None:
+            raise AIError("Claude Agent không trả về dữ liệu đúng khuôn")
+        return json.dumps(res.structured_output)
+    return res.result or ""
+
+
+# Codex là trợ lý lập trình; ở đây chỉ cần nó viết, nên tắt mọi công cụ chạm được vào máy.
+CODEX_OFF = ("shell_tool", "unified_exec", "apps", "plugins", "hooks", "computer_use", "browser_use", "in_app_browser", "view_image",
+             "image_generation", "multi_agent", "goals", "unbounded_connection_retries")
+
+
+def codex_path() -> str:
+    try:
+        from codex_cli_bin import bundled_codex_path
+        return str(bundled_codex_path())
+    except (ImportError, FileNotFoundError):
+        raise AIError("Chưa cài Codex. Hãy chạy lại lệnh cài requirements.txt") from None
+
+
+def _codex(system, prompt, schema, note) -> str:
+    """Codex without its interface, signed in by the owner with ChatGPT or paid with an OpenAI API key."""
+    exe, plan, env = codex_path(), config.get("codex_auth") == "plan", clean_env()
+    if not plan:
+        if not config.get("codex_key"):
+            raise AIError("Chưa nhập OpenAI API key cho Codex")
+        env["CODEX_API_KEY"] = config.get("codex_key")
+    cmd = [exe, "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-s", "read-only",
+           "-c", "approval_policy=never", "--no-subagents", "--effort", config.get("ai_effort"), "--web-search", "disabled" if schema else "live"]
+    for f in CODEX_OFF:
+        cmd += ["--disable", f]
+    model = config.get("codex_model")
+    if model:
+        cmd += ["-m", model]
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        out = os.path.join(d, "out.txt")
+        cmd += ["-C", d, "-o", out]
+        if schema:
+            f = os.path.join(d, "schema.json")
+            with open(f, "w", encoding="utf-8") as h:
+                json.dump(schema.model_json_schema(), h)
+            cmd += ["--output-schema", f]
+        try:
+            p = subprocess.run(cmd + ["-"], input=f"{system}\n\n---\n\n{prompt}", capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=900, cwd=d, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            record("ai", 0, 0, note + " (Codex)")
+            raise AIError("Codex chạy quá 15 phút") from None
+        text = ""
+        if os.path.exists(out):
+            with open(out, encoding="utf-8") as h:
+                text = h.read()
+    err, tin, cached, tout = "", 0, 0, 0
+    for line in p.stdout.splitlines():
+        e = db.loads(line, {})
+        if not isinstance(e, dict):
+            continue
+        if e.get("type") == "turn.completed":
+            u = e.get("usage") or {}
+            tin, cached, tout = tin + u.get("input_tokens", 0), cached + u.get("cached_input_tokens", 0), tout + u.get("output_tokens", 0)
+        elif e.get("type") == "turn.failed":
+            err = (e.get("error") or {}).get("message") or "lỗi không rõ"
+        elif e.get("type") == "error":
+            err = err or e.get("message", "")
+    i, c, o = CODEX_PRICES.get(model, (10, 1, 50))
+    record("ai", tin + tout, 0 if plan else ((tin - cached) * i + cached * c + tout * o) / 1e6, note + (" (gói ChatGPT)" if plan else " (Codex)"))
+    if p.returncode or not text.strip():
+        raise AIError(_explain("codex", plan, err or p.stderr.strip()[-300:] or "không trả về nội dung"))
+    return text
 
 
 def _openai(system, prompt, schema, note) -> str:

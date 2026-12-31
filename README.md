@@ -48,14 +48,32 @@ Muốn có ảnh bìa riêng và video dài hơn 15 phút, hãy xác minh số �
 
 ### 2. Bộ não AI
 
-| Lựa chọn | Khi nào dùng |
-|---|---|
-| Claude API key | Khuyên dùng khi chạy 24/7. Có hạn mức tiền mỗi ngày |
-| Gói Claude | Dùng Claude Code đã đăng nhập trên máy chủ, tính vào hạn mức của gói |
-| API key dịch vụ khác | Mọi dịch vụ có giao diện kiểu OpenAI. Nhớ đổi tên model. Không tự tìm nguồn trên web |
-| AI bên ngoài qua MCP | Claude Code, Cursor hoặc AI khác tự viết và điều khiển |
+| Lựa chọn | Đăng nhập | Ghi chú |
+|---|---|---|
+| Claude Agent | Gói Claude hoặc Claude API key | Claude Agent SDK, tìm được nguồn trên web |
+| Codex | Gói ChatGPT hoặc OpenAI API key | Chạy Codex không giao diện, tìm được nguồn trên web |
+| Claude API trực tiếp | Claude API key | Gọi thẳng API |
+| API key dịch vụ khác | API key | Mọi dịch vụ có giao diện kiểu OpenAI. Nhớ đổi tên model. Không tự tìm nguồn trên web |
+| AI bên ngoài qua MCP | Không cần | Claude Code, Codex, Cursor hoặc AI khác tự viết và điều khiển |
 
-Để dùng gói Claude, đăng nhập một lần bằng `docker compose exec youtool claude`. Anthropic nêu rằng hạn mức của gói được tính cho cách dùng cá nhân thông thường, và sản phẩm phục vụ người khác phải dùng API key. Chỉ dùng cách này cho kênh của chính bạn. Xem https://code.claude.com/docs/en/legal-and-compliance
+Claude Agent và Codex được cài sẵn cùng `requirements.txt`. Dùng API key thì dán vào trang **Kết nối**. Dùng gói thì đăng nhập một lần trên máy chạy YouTool:
+
+```powershell
+.venv\Scripts\python -m app.login claude
+.venv\Scripts\python -m app.login codex
+```
+
+```bash
+docker compose exec youtool /venv/bin/python -m app.login claude
+docker compose exec youtool /venv/bin/python -m app.login codex --device-auth
+```
+
+`--device-auth` cần được bật trong phần bảo mật của ChatGPT. Sau đó bấm **Lưu và kiểm tra kết nối**.
+
+Khi chạy 24/7 nên dùng API key, có hạn mức tiền mỗi ngày. Với gói, YouTool chỉ đếm số lần gọi:
+
+- **Claude:** hạn mức của gói tính cho cách dùng cá nhân thông thường, và sản phẩm phục vụ người khác phải dùng API key. Xem https://code.claude.com/docs/en/legal-and-compliance
+- **ChatGPT:** OpenAI khuyên dùng API key cho việc tự động, chỉ dùng đăng nhập gói trên máy riêng đáng tin. Xem https://learn.chatgpt.com/docs/auth/ci-cd-auth
 
 ### 3. Giọng đọc
 

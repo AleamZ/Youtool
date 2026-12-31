@@ -192,6 +192,11 @@ def run_now(kind: str):
     return {"ok": True}
 
 
+@web.post("/api/ai/test", dependencies=OWNER)
+def ai_test():
+    return {"text": ai.test()}
+
+
 @web.get("/api/voices", dependencies=OWNER)
 def voices():
     return voice.list_voices()

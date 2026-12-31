@@ -1,9 +1,11 @@
 anthropic==2.25.0
+claude-agent-sdk==0.2.205
 cryptography==51.0.1
 fastapi==0.170.8
 fonttools==4.69.1
 httpx==0.29.0
 mcp==2.4.1
+openai-codex-cli-bin==0.180.0
 pillow==13.0.0
 pydantic==2.14.4
 uvicorn==0.58.0

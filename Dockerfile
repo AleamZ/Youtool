@@ -1,9 +1,7 @@
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv ffmpeg blender python3-numpy \
-      fontconfig fonts-dejavu-core fonts-noto-core fonts-noto-cjk ca-certificates curl npm tzdata \
+      fontconfig fonts-dejavu-core fonts-noto-core fonts-noto-cjk ca-certificates curl tzdata \
     && rm -rf /var/lib/apt/lists/*
-# Claude Code chỉ dùng khi bạn chọn "Gói Claude". Bỏ dòng này nếu dùng API key.
-RUN npm install -g @anthropic-ai/claude-code
 WORKDIR /srv
 COPY requirements.txt .
 RUN python3 -m venv /venv && /venv/bin/pip install --no-cache-dir -r requirements.txt
