@@ -15,6 +15,19 @@ Mở `http://ĐỊA-CHỈ-MÁY-CHỦ:8080`. Máy khởi động lại thì phầ
 
 Nếu mở ra internet, hãy đặt sau HTTPS (Caddy, Nginx hoặc Cloudflare Tunnel) rồi điền `YOUTOOL_PUBLIC_URL`. Qua HTTP thường, mật khẩu và mã MCP đi trên mạng không được mã hóa.
 
+## Chạy trên Windows, không cần Docker
+
+Cần Python 3.12 trở lên và ffmpeg trong PATH. Blender không bắt buộc, thiếu thì cảnh 3D được thay bằng cảnh chữ.
+
+```powershell
+py -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+$env:PYTHONUTF8 = "1"; $env:YOUTOOL_PASSWORD = "mật-khẩu-của-bạn"
+.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8080
+```
+
+Mở http://localhost:8080. Cách này để xem và thử, còn chạy 24/7 nên dùng Docker trên máy chủ.
+
 ## Thử trước, không cần key
 
 Mục **Kết nối**, chọn bộ não **Chạy thử, không cần key**. Thêm một mục tiêu rồi bấm **Bắt đầu tự vận hành**. Phần mềm dựng một Shorts mẫu với tiếng thử và không đăng lên YouTube.

@@ -22,6 +22,7 @@ FAL = os.environ.get("YOUTOOL_FAL_API", "https://queue.fal.run")
 PALETTES = [("#0b1026", "#1d3b8b", "#ffb703"), ("#10231c", "#1f7a5c", "#ffd166"), ("#23102b", "#7b2d8b", "#5ce1e6"),
             ("#2a1210", "#a63d2f", "#ffe0a3"), ("#101820", "#33576b", "#ff7a59")]
 FAMILY = {"en": "DejaVu Sans", "ja": "Noto Sans CJK JP", "ko": "Noto Sans CJK KR", "zh": "Noto Sans CJK SC", "th": "Noto Sans Thai", "hi": "Noto Sans Devanagari"}
+WIN_FONT = {"ja": "YuGothB.ttc", "ko": "malgunbd.ttf", "zh": "msyhbd.ttc", "th": "LeelaUIb.ttf", "hi": "NirmalaB.ttf"}
 NO_SPACE = ("ja", "zh", "th")
 
 
@@ -40,9 +41,14 @@ def ff(*args, timeout=3600, **kw):
 def _face(lang: str) -> tuple[str, int, frozenset]:
     if lang == "ar":
         lang = "en"  # DejaVu có đủ chữ Ả Rập lẫn Latin
-    name = FAMILY.get(lang, "Noto Sans") + ":bold"
-    f, i = subprocess.run(["fc-match", "-f", "%{file}|%{index}", name], capture_output=True, text=True, timeout=30).stdout.split("|")
-    idx = int(i) & 0xFFFF
+    if os.name == "nt":
+        f, idx = str(Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / WIN_FONT.get(lang, "arialbd.ttf")), 0
+        if not Path(f).exists():
+            f = str(Path(f).with_name("arialbd.ttf"))
+    else:
+        name = FAMILY.get(lang, "Noto Sans") + ":bold"
+        f, i = subprocess.run(["fc-match", "-f", "%{file}|%{index}", name], capture_output=True, text=True, timeout=30).stdout.split("|")
+        idx = int(i) & 0xFFFF
     return f, idx, frozenset(TTFont(f, fontNumber=idx, lazy=True).getBestCmap())
 
 
@@ -222,7 +228,7 @@ def blender_clip(sc, size, pal) -> Path:
         work = out.with_suffix("")
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir()
-        (work / "spec.json").write_text(json.dumps(spec))
+        (work / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
         p = subprocess.run(["blender", "-b", "--factory-startup", "--python-exit-code", "3", "-P", str(Path(__file__).with_name("blender_scene.py")),
                             "--", str(work / "spec.json"), str(work / "f_")], capture_output=True, text=True, timeout=3600)
         if p.returncode or len(list(work.glob("f_*.png"))) != spec["frames"]:
@@ -250,9 +256,9 @@ def ai_clip(sc, size, dur) -> Path:
         r = httpx.post(f"{FAL}/{model}", headers=head, json={k: v for k, v in spec.items() if k != "model"}, timeout=60)
         if r.status_code >= 400:
             raise RenderError(f"fal.ai trả lỗi {r.status_code}: {r.text[:200]}")
-        ticket.write_text(r.text)  # nhớ yêu cầu đã trả tiền để khởi động lại không đặt hai lần
+        ticket.write_text(r.text, encoding="utf-8")  # nhớ yêu cầu đã trả tiền để khởi động lại không đặt hai lần
         ai.record("clip", float(spec["duration"]), 0, model)
-    t = json.loads(ticket.read_text())
+    t = json.loads(ticket.read_text(encoding="utf-8"))
     for _ in range(180):
         st = httpx.get(t["status_url"], headers=head, timeout=60).json()
         if st.get("status") == "COMPLETED":
@@ -290,7 +296,7 @@ def render_scene(sc, audio, caps, size, lang, pal, out: Path):
         db.log(f"Dùng cảnh chữ thay cho {sc['visual']}: {e}", "warn")
     if not clip and sc["visual"] in ("blender", "ai_video"):
         sc["visual"] = "title"
-    out.with_suffix(".clip").write_text(str(clip or ""))
+    out.with_suffix(".clip").write_text(str(clip or ""), encoding="utf-8")
     if clip:
         bg = ["-stream_loop", "-1", "-i", clip]
         base = f"[0:v]fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},setsar=1[b]"
@@ -345,7 +351,7 @@ def build(script, lang, fmt, seed, work: Path) -> dict:
         chunks += [(at + a, at + b, x) for a, b, x in caps]
         at += voice.duration(seg)
     lst = work / "list.txt"
-    lst.write_text("".join(f"file 's{i:02}.mkv'\n" for i in range(len(clips))))
+    lst.write_text("".join(f"file 's{i:02}.mkv'\n" for i in range(len(clips))), encoding="utf-8")
     out = work / "video.mp4"
     music = sorted((db.DATA / "music").glob("*.mp3"))
     mus = ["-stream_loop", "-1", "-i", random.Random(seed).choice(music)] if music else []
@@ -353,7 +359,7 @@ def build(script, lang, fmt, seed, work: Path) -> dict:
     ff("-f", "concat", "-safe", 0, "-i", lst, *mus, "-filter_complex", af, "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
        "-movflags", "+faststart", work / "video.part.mp4")
     (work / "video.part.mp4").replace(out)
-    (work / "video.srt").write_text(voice.srt(chunks))
+    (work / "video.srt").write_text(voice.srt(chunks), encoding="utf-8")
     thumbnail(script, lang, size, pal, work)
     return {"video_path": str(out), "srt_path": str(work / "video.srt"), "thumb_path": str(work / "thumb.jpg"), "duration": voice.duration(out)}
 
@@ -371,16 +377,16 @@ def dub(script, lang, main_work: Path, work: Path) -> dict:
         parts.append(f"file '{part.name}'\n")
         chunks += [(at + a / speed, at + min(b / speed, slot), x) for a, b, x in caps if a / speed < slot]
         at += slot
-    (work / "list.txt").write_text("".join(parts))
+    (work / "list.txt").write_text("".join(parts), encoding="utf-8")
     ff("-f", "concat", "-safe", 0, "-i", work / "list.txt", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000", "-c:a", "aac", "-b:a", "192k", work / "dub.m4a")
-    (work / "video.srt").write_text(voice.srt(chunks))
+    (work / "video.srt").write_text(voice.srt(chunks), encoding="utf-8")
     return {"audio_path": str(work / "dub.m4a"), "srt_path": str(work / "video.srt"), "duration": voice.duration(work / "dub.m4a")}
 
 
 def thumbnail(script, lang, size, pal, work: Path):
     W, H = (1080, 1920) if size[1] > size[0] else (1280, 720)
     U = min(W, H) / 720
-    grab = next((c for i in range(len(script["scenes"])) if (c := (work / f"s{i:02}.clip").read_text())), None)
+    grab = next((c for i in range(len(script["scenes"])) if (c := (work / f"s{i:02}.clip").read_text(encoding="utf-8"))), None)
     im = Image.new("RGB", (W, H), rgb(pal[1])[:3])
     if grab:  # lấy từ clip gốc để không dính chữ và phụ đề
         ff("-ss", .5, "-i", grab, "-frames:v", 1, work / "grab.png")

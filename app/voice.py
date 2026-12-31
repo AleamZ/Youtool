@@ -52,7 +52,7 @@ def speak(text: str, lang: str, out: Path, previous: str = "") -> list[tuple[flo
     """Write one narration clip; returns caption chunks (start, end, text). Reuses a finished clip."""
     marks = out.with_suffix(".marks")
     if out.exists() and marks.exists():
-        return [tuple(x) for x in json.loads(marks.read_text())]
+        return [tuple(x) for x in json.loads(marks.read_text(encoding="utf-8"))]
     tmp = out.with_suffix(".tmp.mp3")
     align = None
     if config.get("ai_provider") == "demo" and not config.get("elevenlabs_key"):
@@ -76,7 +76,7 @@ def speak(text: str, lang: str, out: Path, previous: str = "") -> list[tuple[flo
         tmp.write_bytes(base64.b64decode(d["audio_base64"]))
         align = d.get("alignment")
     chunks = _chunks(text, duration(tmp), align, lang)
-    marks.write_text(json.dumps(chunks, ensure_ascii=False))
+    marks.write_text(json.dumps(chunks, ensure_ascii=False), encoding="utf-8")
     tmp.replace(out)
     return chunks
 
