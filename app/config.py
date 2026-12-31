@@ -38,6 +38,8 @@ DEFAULTS = {
     "telegram_token": "", "telegram_chat": "",
 }
 
+CHANNEL_KEYS = ("niche", "forbidden", "videos_per_week", "publish_hour", "languages")  # mỗi kênh có thể đặt riêng
+
 LANGS = {"vi": "Tiếng Việt", "en": "English", "es": "Español", "pt": "Português", "fr": "Français",
          "de": "Deutsch", "it": "Italiano", "id": "Bahasa Indonesia", "ja": "日本語", "ko": "한국어",
          "zh": "中文", "hi": "हिन्दी", "ar": "العربية", "ru": "Русский", "tr": "Türkçe", "pl": "Polski",

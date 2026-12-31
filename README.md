@@ -44,7 +44,8 @@ Mục **Kết nối**, chọn bộ não **Chạy thử, không cần key**. Thê
 
 - YouTool dùng thư mục profile riêng `data/chrome/`, không dùng profile hằng ngày của bạn: từ bản 136, Chrome không cho điều khiển profile mặc định. Thư mục này chứa phiên đăng nhập, hãy giữ kín.
 - Một Gmail nhiều kênh dùng chung một lần đăng nhập. Trước mỗi lần đăng, YouTool chuyển sang kênh cần đăng và hỏi lại Studio đang ở kênh nào. Sai kênh thì dừng, không đăng.
-- Các kênh chạy chung một chiến dịch: kênh chính đăng bản gốc, mỗi kênh khác đăng bản dịch theo ngôn ngữ của kênh đó. Hai kênh cùng ngôn ngữ chưa có chiến dịch riêng.
+- Mỗi kênh có mục tiêu, chủ đề, lịch, chiến dịch và báo cáo riêng. Có từ hai kênh thì chọn kênh đang xem ở đầu trang. Muốn một kênh chỉ đăng bản dịch của kênh khác thì chọn **Đăng bản dịch của…** ở trang **Kết nối**.
+- Hạn mức mỗi ngày dùng chung cho mọi kênh, nên thêm kênh thì có thể cần tăng hạn mức.
 - Tới giờ đăng, cửa sổ Chrome tự mở, điền thông tin và đăng. Đừng bấm vào cửa sổ đó.
 - Google hỏi xác minh hoặc hết phiên thì YouTool dừng và báo bạn tự làm. YouTool không vượt captcha và không che giấu việc tự động.
 - Nếu một lần đăng dừng giữa chừng, video được giữ lại để bạn xem bản nháp trong Studio. YouTool không tự đăng lại để tránh đăng trùng.

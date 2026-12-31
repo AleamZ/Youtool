@@ -29,106 +29,167 @@ def data(x) -> str:
 
 
 # ---- trạng thái dùng chung ------------------------------------------------
-def main_lang() -> str:
-    ch = db.one("SELECT language FROM channels WHERE is_main=1")
+def owners() -> list[dict | None]:
+    """Channels with a campaign of their own, the first connected one first. [None] while nothing is connected."""
+    return db.q("SELECT * FROM channels WHERE follows IS NULL ORDER BY is_main DESC,id") or [None]
+
+
+def channel(cid=None) -> dict | None:
+    """The channel whose campaign to work on; a follower leads to the channel it follows, an unknown id to the first one."""
+    ch = db.one("SELECT * FROM channels WHERE id=(SELECT COALESCE(follows,id) FROM channels WHERE id=?)", cid) if cid else None
+    return ch or owners()[0]
+
+
+def must_channel(cid=None) -> dict | None:
+    if cid and not db.one("SELECT 1 FROM channels WHERE id=?", cid):
+        raise ValueError("Không có kênh này")
+    return channel(cid)
+
+
+def key(ch) -> int | None:
+    return ch["id"] if ch else None
+
+
+def cfg(ch, k):
+    """A setting of this channel, or the common one when the channel has none."""
+    own = db.loads(ch["settings"], {}) if ch else {}
+    if k == "languages":
+        lang = main_lang(ch)
+        extra = own.get(k) or (config.get(k) if not ch or ch["is_main"] else [])
+        return list(dict.fromkeys([lang, *(c["language"] for c in followers(ch) if c["language"]), *extra]))
+    return own.get(k, config.get(k))
+
+
+def put_cfg(ch, k, v):
+    if not ch:
+        return config.put(k, v)
+    own = db.loads(db.one("SELECT settings FROM channels WHERE id=?", ch["id"])["settings"], {})
+    db.update("channels", ch["id"], settings=json.dumps({**own, k: v}, ensure_ascii=False))
+
+
+def followers(ch) -> list[dict]:
+    return db.q("SELECT * FROM channels WHERE follows=? ORDER BY id", ch["id"]) if ch else []
+
+
+def main_lang(ch) -> str:
     return (ch and ch["language"]) or config.get("languages")[0]
 
 
-def campaign() -> dict | None:
-    c = db.one("SELECT * FROM campaigns WHERE status='active' ORDER BY id DESC LIMIT 1")
+def adopt():
+    """Whatever was planned before a channel was connected belongs to the first channel."""
+    ch = owners()[0]
+    if ch:
+        for t in ("goals", "campaigns", "videos"):
+            db.run(f"UPDATE {t} SET channel_id=? WHERE channel_id IS NULL", ch["id"])
+        db.run("UPDATE OR IGNORE reports SET channel_id=? WHERE channel_id=0", ch["id"])
+
+
+def campaign(ch) -> dict | None:
+    c = db.one("SELECT * FROM campaigns WHERE status='active' AND channel_id IS ? ORDER BY id DESC LIMIT 1", key(ch))
     if c:
         c["strategy"] = db.loads(c["strategy"], {})
     return c
 
 
-def goals() -> list[dict]:
-    out = db.q("SELECT * FROM goals WHERE status='active' ORDER BY id")
+def goals(ch) -> list[dict]:
+    out = db.q("SELECT * FROM goals WHERE status='active' AND channel_id IS ? ORDER BY id", key(ch))
     for g in out:
-        g["current"] = progress(g["metric"])
+        g["current"] = progress(g["metric"], ch)
     return out
 
 
-def progress(metric):
+GROUP = "SELECT yt_id FROM channels WHERE id=? OR follows=?"  # kênh và các kênh đăng bản dịch của nó
+
+
+def progress(metric, ch):
+    k = key(ch)
     if metric == "videos":
-        return db.one("SELECT COUNT(*) n FROM outputs WHERE kind!='dub' AND published IS NOT NULL")["n"]
+        return db.one("SELECT COUNT(*) n FROM outputs o JOIN videos v ON v.id=o.video_id WHERE o.kind!='dub' AND o.published IS NOT NULL AND v.channel_id IS ?", k)["n"]
     if metric in ("subscribers", "views"):
-        r = db.one(f"SELECT SUM({metric}) v FROM stats s WHERE scope='channel' AND day=(SELECT MAX(day) FROM stats WHERE scope='channel' AND ref=s.ref)")
-        return r["v"]
+        return db.one(f"SELECT SUM({metric}) v FROM stats s WHERE scope='channel' AND ref IN({GROUP}) AND day=(SELECT MAX(day) FROM stats WHERE scope='channel' AND ref=s.ref)", k, k)["v"]
     return None
 
 
-def performance(limit=20) -> list[dict]:
+def performance(ch, limit=20) -> list[dict]:
     return db.q("""SELECT v.title, v.format, o.language, s.views, s.likes, s.comments, CAST((?-o.published)/86400 AS INT) days_online
         FROM outputs o JOIN videos v ON v.id=o.video_id JOIN stats s ON s.scope='video' AND s.ref=o.youtube_id
-        WHERE s.day=(SELECT MAX(day) FROM stats WHERE scope='video' AND ref=o.youtube_id) ORDER BY o.published DESC LIMIT ?""", time.time(), limit)
+        WHERE v.channel_id IS ? AND s.day=(SELECT MAX(day) FROM stats WHERE scope='video' AND ref=o.youtube_id) ORDER BY o.published DESC LIMIT ?""", time.time(), key(ch), limit)
 
 
-def context() -> dict:
-    return {"muc_tieu": [{k: g[k] for k in ("text", "metric", "target", "current", "deadline")} for g in goals()],
-            "chu_de_chu_kenh_chon": config.get("niche"), "dieu_cam": config.get("forbidden"),
-            "ngon_ngu_chinh": main_lang(), "cac_ngon_ngu": config.get("languages"), "so_video_moi_tuan": config.get("videos_per_week")}
+def context(ch) -> dict:
+    return {"kenh": ch and ch["title"], "muc_tieu": [{k: g[k] for k in ("text", "metric", "target", "current", "deadline")} for g in goals(ch)],
+            "chu_de_chu_kenh_chon": cfg(ch, "niche"), "dieu_cam": cfg(ch, "forbidden"),
+            "ngon_ngu_chinh": main_lang(ch), "cac_ngon_ngu": cfg(ch, "languages"), "so_video_moi_tuan": cfg(ch, "videos_per_week")}
 
 
 # ---- các bước công việc ---------------------------------------------------
-def job_strategy(_):
+def job_strategy(cid):
+    ch = channel(cid)
     demo = config.get("ai_provider") == "demo"
     s = ai.ask(Strategy, RULES, "Lập chiến lược và chiến dịch cho kênh từ mục tiêu dưới đây. Dựa vào kết quả thực tế nếu có: "
-               "giữ thứ hiệu quả, bỏ thứ không hiệu quả.\n" + data({**context(), "ket_qua": performance()}), "chiến lược")
-    set_strategy(s, demo)
+               "giữ thứ hiệu quả, bỏ thứ không hiệu quả.\n" + data({**context(ch), "ket_qua": performance(ch)}), "chiến lược")
+    set_strategy(s, demo, ch)
 
 
-def set_strategy(s: Strategy, demo=False) -> int:
-    db.run("UPDATE campaigns SET status='archived' WHERE status='active'")
-    db.run("UPDATE videos SET status='cancelled' WHERE status IN('planned','needs_script')")
-    cid = db.insert("campaigns", name=s.name, strategy=json.dumps({**s.model_dump(), "demo": demo}, ensure_ascii=False))
-    db.log(f"Đã lập chiến dịch: {s.name}")
+def set_strategy(s: Strategy, demo, ch) -> int:
+    db.run("UPDATE campaigns SET status='archived' WHERE status='active' AND channel_id IS ?", key(ch))
+    db.run("UPDATE videos SET status='cancelled' WHERE status IN('planned','needs_script') AND channel_id IS ?", key(ch))
+    cid = db.insert("campaigns", channel_id=key(ch), name=s.name, strategy=json.dumps({**s.model_dump(), "demo": demo}, ensure_ascii=False))
+    db.log(f"Đã lập chiến dịch{at(ch)}: {s.name}")
     db.enqueue("channel_info", cid)
     return cid
 
 
+def at(ch) -> str:
+    return f" cho kênh {ch['title']}" if ch else ""
+
+
 def job_channel_info(cid):
-    ch, c = db.one("SELECT * FROM channels WHERE is_main=1"), db.one("SELECT strategy FROM campaigns WHERE id=?", cid)
+    c = db.one("SELECT strategy,channel_id FROM campaigns WHERE id=?", cid)
+    ch = c and db.one("SELECT * FROM channels WHERE id=?", c["channel_id"])
     st = db.loads(c["strategy"], {}) if c else {}
     if ch and st and not st.get("demo") and studio.profile_of(ch["id"]):
-        db.log(f"Mô tả kênh AI gợi ý, bạn có thể dán vào YouTube Studio > Tùy chỉnh: {st['channel_description']}")
+        db.log(f"Mô tả AI gợi ý{at(ch)}, bạn có thể dán vào YouTube Studio > Tùy chỉnh: {st['channel_description']}")
     elif ch and st and not st.get("demo"):
         youtube.set_channel_info(ch["id"], st["channel_description"], st["channel_keywords"], ch["language"])
 
 
-def next_slot() -> float:
-    per = config.get("videos_per_week")
-    last = db.one(f"SELECT MAX(publish_at) t FROM videos WHERE status IN {LIVE} OR status='published'")["t"]
+def next_slot(ch) -> float:
+    per = cfg(ch, "videos_per_week")
+    last = db.one(f"SELECT MAX(publish_at) t FROM videos WHERE (status IN {LIVE} OR status='published') AND channel_id IS ?", key(ch))["t"]
     now = time.time()
     if per > 7:
         return max((last or 0) + 7 * 86400 / per, now + 6 * 3600)
     base = max((last or 0) + 7 * 86400 / per - 43200, now + 6 * 3600)
     d = datetime.fromtimestamp(base, config.tz())
-    slot = d.replace(hour=config.get("publish_hour"), minute=0, second=0, microsecond=0)
+    slot = d.replace(hour=cfg(ch, "publish_hour"), minute=0, second=0, microsecond=0)
     return (slot if slot >= d else slot + timedelta(days=1)).timestamp()
 
 
-def add_video(title, angle, fmt, demo=False) -> int:
-    c = campaign()
-    return db.insert("videos", campaign_id=c and c["id"], title=title[:200], angle=angle[:2000], format=fmt, publish_at=next_slot(), demo=int(demo))
+def add_video(title, angle, fmt, demo, ch) -> int:
+    c = campaign(ch)
+    return db.insert("videos", channel_id=key(ch), campaign_id=c and c["id"], title=title[:200], angle=angle[:2000], format=fmt, publish_at=next_slot(ch), demo=int(demo))
 
 
 def job_ideas(cid):
-    c = campaign()
+    c = db.one("SELECT channel_id FROM campaigns WHERE id=?", cid)
+    ch = c and channel(c["channel_id"])
+    c = c and campaign(ch)
     if not c or c["id"] != cid:
         return
-    demo, n = config.get("ai_provider") == "demo", max(3, min(10, config.get("videos_per_week")))
-    old = [v["title"] for v in db.q("SELECT title FROM videos ORDER BY id DESC LIMIT 150")]
-    r = ai.ask(Ideas, RULES, f"Đề xuất đúng {n} ý tưởng video cho chiến dịch, bằng ngôn ngữ '{main_lang()}'. Không trùng ý với video đã có.\n"
-               + data({"chien_luoc": c["strategy"], **context(), "video_da_co": old, "ket_qua": performance()}), "ý tưởng")
+    demo, n = config.get("ai_provider") == "demo", max(3, min(10, cfg(ch, "videos_per_week")))
+    old = [v["title"] for v in db.q("SELECT title FROM videos WHERE channel_id IS ? ORDER BY id DESC LIMIT 150", key(ch))]
+    r = ai.ask(Ideas, RULES, f"Đề xuất đúng {n} ý tưởng video cho chiến dịch, bằng ngôn ngữ '{main_lang(ch)}'. Không trùng ý với video đã có.\n"
+               + data({"chien_luoc": c["strategy"], **context(ch), "video_da_co": old, "ket_qua": performance(ch)}), "ý tưởng")
     have = {t.casefold() for t in old}
     for i in r.ideas[:n]:
         if i.title.casefold() not in have:
-            add_video(i.title, i.angle, i.format, demo)
-    db.log(f"Đã thêm {min(n, len(r.ideas))} ý tưởng video")
+            add_video(i.title, i.angle, i.format, demo, ch)
+    db.log(f"Đã thêm {min(n, len(r.ideas))} ý tưởng video{at(ch)}")
 
 
 def script_prompt(v) -> str:
-    lang, ln = main_lang(), config.LANGS
+    lang, ln = main_lang(channel(v["channel_id"])), config.LANGS
     vis = ["title (chữ lớn, dùng cho mở đầu)", "points (2-4 ý)", "stat (một con số lớn)", "bars (biểu đồ cột)", "quote"]
     if config.get("use_blender"):
         vis.append("blender (cảnh 3D từ khối cơ bản; mặt đất z=0, vật chính quanh gốc tọa độ, tối đa 3 cảnh mỗi video, dùng khi hình khối thật sự giúp hiểu)")
@@ -155,7 +216,7 @@ def normalize(s: dict) -> dict:
 def review(v, s: dict) -> Review:
     return ai.ask(Review, RULES, "Bạn là biên tập viên khó tính. Chấm kịch bản: đúng sự thật, có nguồn cho số liệu, khác biệt, mở đầu hấp dẫn, "
                   "đúng chính sách YouTube, đúng điều cấm của chủ kênh. ok=true chỉ khi điểm từ 70 và không có lỗi sự thật hay chính sách.\n"
-                  + data({"dieu_cam": config.get("forbidden"), "kich_ban": s}), "duyệt nội dung")
+                  + data({"dieu_cam": cfg(channel(v["channel_id"]), "forbidden"), "kich_ban": s}), "duyệt nội dung")
 
 
 def job_script(vid):
@@ -228,8 +289,9 @@ def job_render(vid):
     v = db.one("SELECT * FROM videos WHERE id=?", vid)
     if not v or v["status"] not in ("scripted", "needs_translation"):
         return
-    main = main_lang()
-    others = [x for x in config.get("languages") if x != main]
+    own = channel(v["channel_id"])
+    main = main_lang(own)
+    others = [x for x in cfg(own, "languages") if x != main]
     try:
         for lang in others:
             translate(vid, lang)
@@ -241,7 +303,7 @@ def job_render(vid):
     problems, made = [], []
     for lang in [main, *others]:
         s = d["main"] if lang == main else d["tr"][lang]
-        ch = db.one("SELECT id FROM channels WHERE language=? AND is_main=0", lang) if lang != main else None
+        ch = next((c for c in followers(own) if c["language"] == lang), None) if lang != main else None
         kind = "main" if lang == main else "channel" if ch else "dub"
         if kind == "dub" and v["format"] == "short":
             files = {}  # Shorts không có kênh riêng: chỉ dịch tiêu đề và mô tả
@@ -331,8 +393,7 @@ def todo() -> list[str]:
     t = []
     if config.get("ai_provider") == "none":
         t.append("Chọn bộ não AI trong mục Kết nối")
-    if not db.one("SELECT 1 FROM goals WHERE status='active'"):
-        t.append("Đặt ít nhất một mục tiêu")
+    t += [f"Đặt ít nhất một mục tiêu{at(ch)}" for ch in owners() if not db.one("SELECT 1 FROM goals WHERE status='active' AND channel_id IS ?", key(ch))]
     if not config.get("elevenlabs_key") and config.get("ai_provider") != "demo":
         t.append("Nhập ElevenLabs API key để có giọng đọc")
     if not db.one("SELECT 1 FROM channels") and config.get("ai_provider") != "demo":
@@ -351,25 +412,26 @@ def todo() -> list[str]:
     return t
 
 
-def facts() -> dict:
-    since = time.time() - 86400
-    days = [r["day"] for r in db.q("SELECT DISTINCT day FROM stats WHERE scope='channel' ORDER BY day DESC LIMIT 2")]
+def facts(ch) -> dict:
+    since, k = time.time() - 86400, key(ch)
+    days = [r["day"] for r in db.q(f"SELECT DISTINCT day FROM stats WHERE scope='channel' AND ref IN({GROUP}) ORDER BY day DESC LIMIT 2", k, k)]
 
     def total(day):
-        return db.one("SELECT SUM(views) views, SUM(subscribers) subscribers FROM stats WHERE scope='channel' AND day=?", day)
+        return db.one(f"SELECT SUM(views) views, SUM(subscribers) subscribers FROM stats WHERE scope='channel' AND ref IN({GROUP}) AND day=?", k, k, day)
     def up(k):
         return now[k] - prev[k] if now.get(k) is not None and prev.get(k) is not None else None
     now = total(days[0]) if days else {}
     prev = total(days[1]) if len(days) > 1 else {}
     return {
-        "da_dang_24h": db.q("SELECT title,language,youtube_id,privacy FROM outputs WHERE published>?", since),
+        "kenh": ch and ch["title"],
+        "da_dang_24h": db.q("SELECT o.title,o.language,o.youtube_id,o.privacy FROM outputs o JOIN videos v ON v.id=o.video_id WHERE o.published>? AND v.channel_id IS ?", since, k),
         "tong_luot_xem": now.get("views"), "tong_dang_ky": now.get("subscribers"),
         "luot_xem_tang": up("views"),
         "dang_ky_tang": up("subscribers"),
-        "muc_tieu": [{k: g[k] for k in ("text", "metric", "target", "current", "deadline")} for g in goals()],
-        "video_gan_day": performance(8),
+        "muc_tieu": [{k: g[k] for k in ("text", "metric", "target", "current", "deadline")} for g in goals(ch)],
+        "video_gan_day": performance(ch, 8),
         "sap_dang": [{"title": v["title"], "luc": datetime.fromtimestamp(v["publish_at"], config.tz()).strftime("%d/%m %H:%M")} for v in
-                     db.q(f"SELECT title,publish_at FROM videos WHERE status IN {LIVE} AND demo=0 ORDER BY publish_at LIMIT 5")],
+                     db.q(f"SELECT title,publish_at FROM videos WHERE status IN {LIVE} AND demo=0 AND channel_id IS ? ORDER BY publish_at LIMIT 5", k)],
         "canh_bao": [e["text"] for e in db.q("SELECT text FROM events WHERE ts>? AND level!='info' ORDER BY id DESC LIMIT 8", since)],
         "viec_can_chu_kenh": todo(),
         "chi_phi_hom_nay": {p: ai.used(p) for p in ("ai", "voice", "clip")},
@@ -389,8 +451,9 @@ def plain_report(f) -> str:
     return "\n".join(L)
 
 
-def job_report(_):
-    f, body = facts(), ""
+def job_report(cid):
+    ch = channel(cid)
+    f, body = facts(ch), ""
     try:
         body = ai.ask(ReportText, RULES, f"Viết báo cáo hằng ngày cho chủ kênh bằng {config.LANGS[config.get('report_language')]}, dưới 200 từ: kết quả, tiến độ mục tiêu, "
                       "điều học được và việc sẽ làm tiếp. Chỉ dùng số liệu dưới đây.\n" + data(f), "báo cáo ngày").body
@@ -401,16 +464,16 @@ def job_report(_):
     body = body or plain_report(f)
     if f["viec_can_chu_kenh"]:
         body = "**Cần bạn làm:**\n" + "\n".join(f"- {x}" for x in f["viec_can_chu_kenh"]) + "\n\n" + body
-    save_report(body, f)
+    save_report(body, f, ch)
 
 
-def save_report(body, f=None):
-    db.run("INSERT OR REPLACE INTO reports(day,body,facts,created) VALUES(?,?,?,?)", config.today(), body, json.dumps(f or facts(), ensure_ascii=False), time.time())
-    db.log("Đã có báo cáo ngày " + config.today())
+def save_report(body, f, ch):
+    db.run("INSERT OR REPLACE INTO reports(day,body,facts,created,channel_id) VALUES(?,?,?,?,?)", config.today(), body, json.dumps(f or facts(ch), ensure_ascii=False), time.time(), key(ch) or 0)
+    db.log(f"Đã có báo cáo ngày {config.today()}{at(ch)}")
     if config.get("telegram_token") and config.get("telegram_chat"):
         try:
             r = httpx.post(f"https://api.telegram.org/bot{config.get('telegram_token')}/sendMessage", timeout=30,
-                           json={"chat_id": config.get("telegram_chat"), "text": f"Báo cáo {config.today()}\n\n{body.replace('**', '')}"[:4000]})
+                           json={"chat_id": config.get("telegram_chat"), "text": f"Báo cáo {config.today()}{at(ch)}\n\n{body.replace('**', '')}"[:4000]})
             if r.status_code >= 400:
                 db.log(f"Telegram trả lỗi {r.status_code}", "warn")
         except httpx.HTTPError as e:
@@ -471,6 +534,7 @@ def cancel_video(vid):
 # ---- vòng lặp 24/7 --------------------------------------------------------
 def tick():
     """Look at the state and queue whatever is missing. Safe to run at any time."""
+    adopt()
     if config.get("paused"):
         return
     provider, now = config.get("ai_provider"), time.time()
@@ -480,50 +544,61 @@ def tick():
         db.enqueue("stats")
     if local.hour >= config.get("report_hour") and config.get("last_report") != config.today():
         config.put("last_report", config.today())
-        db.enqueue("report", None, now + 120)  # chờ số liệu mới về trước
+        for ch in owners():
+            db.enqueue("report", key(ch), now + 120)  # chờ số liệu mới về trước
     if config.get("last_cleanup") != config.today():
         config.put("last_cleanup", config.today())
         db.enqueue("cleanup")
 
-    gs = db.q("SELECT created FROM goals WHERE status='active'")
-    c = campaign()
+    chans = owners()
+    for ch in chans[:1] if provider == "demo" else chans:  # chạy thử chỉ cần một kênh
+        plan(ch, provider, now)
+
+
+def plan(ch, provider, now):
+    """One channel's own cycle: strategy, ideas, scripts and publishing."""
+    k = key(ch)
+    gs = db.q("SELECT created FROM goals WHERE status='active' AND channel_id IS ?", k)
+    c = campaign(ch)
     if c and c["strategy"].get("demo") and provider != "demo":
         db.update("campaigns", c["id"], status="archived")
-        db.run("UPDATE videos SET status='cancelled' WHERE demo=1 AND status IN('planned','scripted')")
+        db.run("UPDATE videos SET status='cancelled' WHERE demo=1 AND status IN('planned','scripted') AND channel_id IS ?", k)
         c = None
     if gs and provider not in ("none", "mcp"):
-        failed = db.one("SELECT 1 FROM jobs WHERE kind IN('strategy','ideas') AND status='failed' AND updated>?", now - 6 * 3600)
+        failed = db.one("SELECT 1 FROM jobs WHERE ((kind='strategy' AND ref IS ?) OR (kind='ideas' AND ref IS ?)) AND status='failed' AND updated>?", k, c and c["id"], now - 6 * 3600)
         if failed:
             pass  # đã thử nhiều lần, nghỉ 6 giờ rồi thử lại
         elif not c or c["created"] < max(g["created"] for g in gs) or c["created"] < now - 28 * 86400:
-            db.enqueue("strategy")
+            db.enqueue("strategy", k)
         elif provider == "demo":
             if not db.one("SELECT 1 FROM videos WHERE demo=1 AND campaign_id=?", c["id"]):
                 db.enqueue("ideas", c["id"])
-        elif db.one(f"SELECT COUNT(*) n FROM videos WHERE demo=0 AND status IN {LIVE}")["n"] < max(3, config.get("videos_per_week")):
-            asked = config.get("last_ideas") or [0, 0]
-            if asked[0] != c["id"] or asked[1] < now - 6 * 3600:  # ý tưởng trùng hết thì không hỏi AI liên tục
-                config.put("last_ideas", [c["id"], now])
+        elif db.one(f"SELECT COUNT(*) n FROM videos WHERE demo=0 AND status IN {LIVE} AND channel_id IS ?", k)["n"] < max(3, cfg(ch, "videos_per_week")):
+            asked = config.get(f"last_ideas:{c['id']}") or 0
+            if asked < now - 6 * 3600:  # ý tưởng trùng hết thì không hỏi AI liên tục
+                config.put(f"last_ideas:{c['id']}", now)
                 db.enqueue("ideas", c["id"])
 
-    waiting = db.one("SELECT COUNT(*) n FROM videos WHERE status IN('ready','scripted') AND demo=0")["n"]
-    limit = 5 if db.one("SELECT 1 FROM channels WHERE is_main=1") else 2  # chưa có kênh thì không tiêu tiền dựng thêm
+    waiting = db.one("SELECT COUNT(*) n FROM videos WHERE status IN('ready','scripted') AND demo=0 AND channel_id IS ?", k)["n"]
+    limit = 5 if ch else 2  # chưa có kênh thì không tiêu tiền dựng thêm
     if provider == "demo":
-        v = db.one("SELECT id FROM videos WHERE demo=1 AND status='planned' ORDER BY id LIMIT 1")
+        v = db.one("SELECT id FROM videos WHERE demo=1 AND status='planned' AND channel_id IS ? ORDER BY id LIMIT 1", k)
         if v and not db.one("SELECT 1 FROM videos WHERE demo=1 AND campaign_id=? AND status!='planned'", c["id"] if c else 0):
             db.enqueue("script", v["id"])
     elif provider != "none":
-        for v in db.q("SELECT id FROM videos WHERE demo=0 AND status='planned' AND publish_at<? ORDER BY publish_at LIMIT ?", now + 72 * 3600, max(0, limit - waiting)):
+        for v in db.q("SELECT id FROM videos WHERE demo=0 AND status='planned' AND publish_at<? AND channel_id IS ? ORDER BY publish_at LIMIT ?", now + 72 * 3600, k, max(0, limit - waiting)):
             db.enqueue("script", v["id"])
 
-    gap = 7 * 86400 / config.get("videos_per_week") / 2  # sau khi nghỉ lâu, không đăng dồn một lúc
-    last = db.one("SELECT MAX(published) t FROM outputs WHERE kind='main'")["t"] or 0
-    main = db.one("SELECT id FROM channels WHERE is_main=1 AND status='ok'")
-    if main and now - last >= gap and not db.one("SELECT 1 FROM jobs j JOIN outputs o ON o.id=j.ref WHERE j.kind='publish' AND o.kind='main' AND o.youtube_id IS NULL AND j.status IN('queued','running')"):
+    if not ch or ch["status"] != "ok":
+        return
+    gap = 7 * 86400 / cfg(ch, "videos_per_week") / 2  # sau khi nghỉ lâu, không đăng dồn một lúc
+    last = db.one("SELECT MAX(published) t FROM outputs WHERE kind='main' AND channel_id=?", k)["t"] or 0
+    if now - last >= gap and not db.one("""SELECT 1 FROM jobs j JOIN outputs o ON o.id=j.ref WHERE j.kind='publish' AND o.kind='main' AND o.youtube_id IS NULL
+            AND o.channel_id=? AND j.status IN('queued','running')""", k):
         ok = "AND approved=1" if config.get("require_approval") else ""
-        v = db.one(f"SELECT id FROM videos WHERE status='ready' AND demo=0 AND publish_at<=? {ok} ORDER BY publish_at LIMIT 1", now)
+        v = db.one(f"SELECT id FROM videos WHERE status='ready' AND demo=0 AND publish_at<=? AND channel_id=? {ok} ORDER BY publish_at LIMIT 1", now, k)
         if v:
-            db.run("UPDATE outputs SET channel_id=? WHERE video_id=? AND kind='main'", main["id"], v["id"])
+            db.run("UPDATE outputs SET channel_id=? WHERE video_id=? AND kind='main'", k, v["id"])
             for o in db.q("SELECT id FROM outputs WHERE video_id=? AND kind IN('main','channel') AND youtube_id IS NULL", v["id"]):
                 if not db.one("SELECT 1 FROM jobs WHERE kind='publish' AND ref=? AND status='failed'", o["id"]):
                     db.enqueue("publish", o["id"])

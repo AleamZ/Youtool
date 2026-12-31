@@ -11,6 +11,7 @@ mcp = MCPServer("youtool", instructions="""Điều khiển một kênh YouTube t
 Khi bộ não là 'mcp', bạn là người viết: tạo chiến lược (set_strategy), thêm video (add_video), rồi với mỗi video ở trạng thái
 needs_script gọi submit_script, và needs_translation gọi submit_translation cho từng ngôn ngữ còn thiếu. Công cụ sẽ tự đọc lời, dựng hình,
 kiểm tra kỹ thuật và đăng theo lịch. Không bịa số liệu; ghi URL nguồn. Kiểu hình khả dụng nằm trong get_status.
+Mỗi kênh có mục tiêu, chiến dịch và lịch riêng. get_status liệt kê các kênh trong cac_kenh; truyền channel (id) để chọn kênh, 0 là kênh đầu tiên.
 Khóa API, đăng nhập và cài đặt chi tiêu chỉ đổi được trên trang quản lý.""")
 
 # Bên ngoài không được tự nới quyền hay hạn mức chi tiêu của chính nó.
@@ -18,39 +19,42 @@ ALLOWED = {"videos_per_week", "publish_hour", "report_hour", "languages", "niche
 
 
 @mcp.tool()
-def get_status() -> dict:
+def get_status(channel: int = 0) -> dict:
     """Tình trạng kênh: mục tiêu, chiến dịch, việc cần làm, video đang chờ, số liệu và hạn mức hôm nay."""
-    return {"tam_dung": config.get("paused"), "bo_nao": config.get("ai_provider"), "chien_dich": engine.campaign(), **engine.context(), **engine.facts(),
+    ch = engine.must_channel(channel)
+    return {"tam_dung": config.get("paused"), "bo_nao": config.get("ai_provider"), "channel": engine.key(ch),
+            "cac_kenh": db.q("SELECT id,title,language,status,follows dang_ban_dich_cua FROM channels ORDER BY id"), "chien_dich": engine.campaign(ch), **engine.context(ch), **engine.facts(ch),
             "video_dang_lam": [{**v, "thieu_ban_dich": missing(v["id"]) if v["status"] == "needs_translation" else []} for v in
-                               db.q("SELECT id,title,angle,format,status,error FROM videos WHERE status NOT IN('published','cancelled') AND demo=0 ORDER BY publish_at LIMIT 30")],
+                               db.q("SELECT id,title,angle,format,status,error FROM videos WHERE status NOT IN('published','cancelled') AND demo=0 AND channel_id IS ? ORDER BY publish_at LIMIT 30", engine.key(ch))],
             "kieu_hinh": ["title", "points", "stat", "bars", "quote"] + ["blender"] * config.get("use_blender") + ["ai_video"] * config.get("use_ai_video")}
 
 
 def missing(vid) -> list[str]:
-    d = db.loads(db.one("SELECT script FROM videos WHERE id=?", vid)["script"], {"tr": {}})
-    return [x for x in config.get("languages") if x != engine.main_lang() and x not in d["tr"]]
+    v = db.one("SELECT script,channel_id FROM videos WHERE id=?", vid)
+    d, ch = db.loads(v["script"], {"tr": {}}), engine.channel(v["channel_id"])
+    return [x for x in engine.cfg(ch, "languages") if x != engine.main_lang(ch) and x not in d["tr"]]
 
 
 @mcp.tool()
-def add_goal(text: str, metric: str = "", target: float | None = None, deadline: str = "") -> int:
+def add_goal(text: str, metric: str = "", target: float | None = None, deadline: str = "", channel: int = 0) -> int:
     """Thêm mục tiêu. metric: 'subscribers', 'views', 'videos' hoặc để trống. deadline dạng YYYY-MM-DD."""
     if metric not in ("", "subscribers", "views", "videos") or not text.strip():
         raise ValueError("metric không hợp lệ hoặc thiếu nội dung")
-    return db.insert("goals", text=text[:500], metric=metric, target=target, deadline=deadline[:10])
+    return db.insert("goals", channel_id=engine.key(engine.must_channel(channel)), text=text[:500], metric=metric, target=target, deadline=deadline[:10])
 
 
 @mcp.tool()
-def set_strategy(strategy: Strategy) -> int:
+def set_strategy(strategy: Strategy, channel: int = 0) -> int:
     """Đặt chiến lược và mở chiến dịch mới. Chiến dịch cũ được lưu trữ, video chưa viết kịch bản bị hủy."""
-    return engine.set_strategy(strategy)
+    return engine.set_strategy(strategy, False, engine.must_channel(channel))
 
 
 @mcp.tool()
-def add_video(title: str, angle: str, format: str = "long") -> int:
+def add_video(title: str, angle: str, format: str = "long", channel: int = 0) -> int:
     """Thêm một ý tưởng video vào lịch. format: 'long' (16:9) hoặc 'short' (9:16)."""
     if format not in ("long", "short") or not title.strip():
         raise ValueError("format phải là long hoặc short, và cần có tiêu đề")
-    vid = engine.add_video(title, angle, format)
+    vid = engine.add_video(title, angle, format, False, engine.must_channel(channel))
     engine.kick()
     return vid
 
@@ -103,7 +107,7 @@ def cancel_video(video_id: int) -> str:
 
 
 @mcp.tool()
-def update_setting(key: str, value: str) -> str:
+def update_setting(key: str, value: str, channel: int = 0) -> str:
     """Đổi cài đặt vận hành. value là JSON. Chỉ nhận: videos_per_week, publish_hour, report_hour, languages, niche, forbidden, ai_clips_per_video."""
     if key not in ALLOWED:
         raise ValueError("Cài đặt này chỉ đổi được trên trang quản lý")
@@ -111,7 +115,11 @@ def update_setting(key: str, value: str) -> str:
         v = json.loads(value)
     except ValueError:
         v = value
-    config.put(key, config.validate(key, v))
+    v = config.validate(key, v)
+    if key in config.CHANNEL_KEYS:
+        engine.put_cfg(engine.must_channel(channel), key, v)
+    else:
+        config.put(key, v)
     return "Đã lưu"
 
 
@@ -124,9 +132,9 @@ def pause() -> str:
 
 
 @mcp.tool()
-def write_report(body: str) -> str:
+def write_report(body: str, channel: int = 0) -> str:
     """Ghi báo cáo hôm nay (Markdown) và gửi cho chủ kênh."""
-    engine.save_report(body[:8000])
+    engine.save_report(body[:8000], None, engine.must_channel(channel))
     return "Đã lưu báo cáo"
 
 

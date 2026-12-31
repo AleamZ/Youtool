@@ -106,18 +106,20 @@ def password(b: Password):
 
 # ---- dữ liệu --------------------------------------------------------------
 @web.get("/api/state", dependencies=OWNER)
-def state():
-    vids = db.q("SELECT id,title,angle,format,status,error,publish_at,demo,approved FROM videos WHERE status!='cancelled' ORDER BY COALESCE(publish_at,created) DESC LIMIT 100")
+def state(channel: int = 0):
+    ch = engine.channel(channel)  # trang quản lý xem từng kênh một
+    k = engine.key(ch)
+    vids = db.q("SELECT id,title,angle,format,status,error,publish_at,demo,approved FROM videos WHERE status!='cancelled' AND channel_id IS ? ORDER BY COALESCE(publish_at,created) DESC LIMIT 100", k)
     outs = db.q("""SELECT o.id,o.video_id,o.language,o.kind,o.status,o.title,o.upload_url LIKE 'studio:%' draft,o.youtube_id,o.privacy,o.duration,o.audio_path IS NOT NULL audio,o.video_path IS NOT NULL video,
         o.srt_path IS NOT NULL srt, o.thumb_path IS NOT NULL thumb,(SELECT views FROM stats WHERE scope='video' AND ref=o.youtube_id ORDER BY day DESC LIMIT 1) views FROM outputs o ORDER BY o.kind='dub',o.kind='channel',o.id""")
     for v in vids:
         v["outputs"] = [o for o in outs if o["video_id"] == v["id"]]
-    return {"paused": config.get("paused"), "todo": engine.todo(), "goals": engine.goals(), "campaign": engine.campaign(), "videos": vids,
-            "chrome": studio.status, "found": [{k: f[k] for k in ("yt_id", "title", "label")} for f in studio.found()], "channels": db.q("SELECT id,title,yt_id,language,is_main,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id"),
-            "stats": db.q("SELECT day,SUM(views) views,SUM(subscribers) subscribers FROM stats WHERE scope='channel' GROUP BY day ORDER BY day"),
+    return {"paused": config.get("paused"), "todo": engine.todo(), "channel": k, "goals": engine.goals(ch), "campaign": engine.campaign(ch), "videos": vids,
+            "chrome": studio.status, "found": [{k: f[k] for k in ("yt_id", "title", "label")} for f in studio.found()], "channels": db.q("SELECT id,title,yt_id,language,follows,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id"),
+            "stats": db.q(f"SELECT day,SUM(views) views,SUM(subscribers) subscribers FROM stats WHERE scope='channel' AND ref IN({engine.GROUP}) GROUP BY day ORDER BY day", k, k),
             "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),
-            "events": db.q("SELECT ts,level,text FROM events ORDER BY id DESC LIMIT 80"), "reports": db.q("SELECT day,body FROM reports ORDER BY day DESC LIMIT 30"),
-            "usage": {p: ai.used(p) for p in ("ai", "voice", "clip")}, "settings": config.public(), "langs": config.LANGS, "redirect_uri": youtube.redirect_uri(),
+            "events": db.q("SELECT ts,level,text FROM events ORDER BY id DESC LIMIT 80"), "reports": db.q("SELECT day,body FROM reports WHERE channel_id=? ORDER BY day DESC LIMIT 30", k or 0),
+            "usage": {p: ai.used(p) for p in ("ai", "voice", "clip")}, "settings": {**config.public(), **{x: engine.cfg(ch, x) for x in config.CHANNEL_KEYS}}, "langs": config.LANGS, "redirect_uri": youtube.redirect_uri(),
             "timezone": config.get("timezone")}
 
 
@@ -127,10 +129,14 @@ def video(vid: int):
 
 
 @web.post("/api/settings", dependencies=OWNER)
-def settings(b: dict):
+def settings(b: dict, channel: int = 0):
+    ch = engine.must_channel(channel)
     clean = {k: config.validate(k, v) for k, v in b.items()}  # kiểm tra hết rồi mới lưu
     for k, v in clean.items():
-        config.put(k, v)
+        if k in config.CHANNEL_KEYS:
+            engine.put_cfg(ch, k, v)
+        else:
+            config.put(k, v)
     if "paused" in clean:
         db.log("Chủ kênh đã " + ("tạm dừng" if clean["paused"] else "bật") + " vận hành tự động")
     engine.kick()
@@ -145,8 +151,8 @@ class Goal(BaseModel):
 
 
 @web.post("/api/goals", dependencies=OWNER)
-def goal(b: Goal):
-    gid = mcp_server.add_goal(b.text, b.metric, b.target, b.deadline)
+def goal(b: Goal, channel: int = 0):
+    gid = mcp_server.add_goal(b.text, b.metric, b.target, b.deadline, channel)
     engine.kick()
     return {"id": gid}
 
@@ -164,8 +170,8 @@ class NewVideo(BaseModel):
 
 
 @web.post("/api/videos", dependencies=OWNER)
-def new_video(b: NewVideo):
-    return {"id": mcp_server.add_video(b.title, b.angle, b.format)}
+def new_video(b: NewVideo, channel: int = 0):
+    return {"id": mcp_server.add_video(b.title, b.angle, b.format, channel)}
 
 
 @web.post("/api/videos/{vid}/{action}", dependencies=OWNER)
@@ -185,12 +191,12 @@ def video_action(vid: int, action: str):
 
 
 @web.post("/api/run/{kind}", dependencies=OWNER)
-def run_now(kind: str):
+def run_now(kind: str, channel: int = 0):
     if kind not in ("report", "stats", "strategy"):
         raise HTTPException(404)
     if config.get("paused"):
         raise ValueError("Hệ thống đang tạm dừng. Hãy bấm Bắt đầu trước.")
-    db.enqueue(kind)
+    db.enqueue(kind, None if kind == "stats" else engine.key(engine.must_channel(channel)))
     return {"ok": True}
 
 
@@ -302,19 +308,20 @@ def yt_callback(req: Request, code: str = "", state: str = "", error: str = ""):
 
 class Channel(BaseModel):
     language: str
-    is_main: bool = False
+    follows: int | None = None
 
 
 @web.post("/api/channels/{cid}", dependencies=OWNER)
 def channel(cid: int, b: Channel):
     if b.language not in config.LANGS:
         raise ValueError("Ngôn ngữ không được hỗ trợ")
-    if b.is_main:
-        db.run("UPDATE channels SET is_main=(id=?)", cid)
-    db.update("channels", cid, language=b.language)
-    langs = config.get("languages")
-    if b.language not in langs:
-        config.put("languages", langs + [b.language])
+    if b.follows:
+        to = db.one("SELECT follows FROM channels WHERE id=?", b.follows)
+        if b.follows == cid or not to or to["follows"] or db.one("SELECT 1 FROM channels WHERE follows=?", cid):
+            raise ValueError("Chỉ đăng bản dịch được từ một kênh có chiến dịch riêng, và kênh này không được có kênh khác đang theo")
+        db.run("""DELETE FROM jobs WHERE status='queued' AND ((kind='strategy' AND ref=?) OR (kind IN('script','render') AND ref IN(SELECT id FROM videos WHERE channel_id=?)))""", cid, cid)
+    db.update("channels", cid, language=b.language, follows=b.follows or None)
+    engine.kick()
     return {"ok": True}
 
 
@@ -333,6 +340,17 @@ def channel_remove(cid: int):
     except (httpx.HTTPError, RuntimeError):
         db.log("Chưa báo được cho Google thu hồi quyền. Hãy gỡ quyền tại myaccount.google.com/permissions", "warn")
     db.run("DELETE FROM stats WHERE ref=? OR ref IN(SELECT youtube_id FROM outputs WHERE channel_id=?)", ch["yt_id"], cid)
+    db.run("UPDATE channels SET follows=NULL WHERE follows=?", cid)
+    alone = not db.one("SELECT 1 FROM channels WHERE id!=?", cid)
+    if not ch["follows"] and not alone:  # còn kênh khác thì việc của kênh này dừng hẳn, không chuyển sang kênh khác
+        db.run("UPDATE goals SET status='closed' WHERE channel_id=? AND status='active'", cid)
+        db.run("UPDATE campaigns SET status='archived' WHERE channel_id=? AND status='active'", cid)
+        for v in db.q("SELECT id FROM videos WHERE channel_id=? AND status NOT IN('published','cancelled','demo_done')", cid):
+            engine.cancel_video(v["id"])
+    if alone:  # kênh duy nhất: giữ kế hoạch cho kênh kết nối sau
+        for t in ("goals", "campaigns", "videos"):
+            db.run(f"UPDATE {t} SET channel_id=NULL WHERE channel_id=?", cid)
+        db.run("UPDATE OR IGNORE reports SET channel_id=0 WHERE channel_id=?", cid)
     db.run("DELETE FROM channels WHERE id=?", cid)
     if ch["is_main"]:
         db.run("UPDATE channels SET is_main=1 WHERE id=(SELECT MIN(id) FROM channels)")

@@ -56,7 +56,7 @@ def make_ready(fmt="long", langs=("vi",)):
 
 def test_goal_to_multilingual_upload(world, brain):
     config.put("languages", ["vi", "en", "es"])
-    connect("chinh"); connect("tienganh", "en")
+    a = connect("chinh"); db.update("channels", connect("tienganh", "en"), follows=a)
     db.insert("goals", text="1000 đăng ký", metric="subscribers", target=1000)
     drain()
     planned = db.q("SELECT * FROM videos ORDER BY publish_at")

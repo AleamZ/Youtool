@@ -14,19 +14,21 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS channels(
   id INTEGER PRIMARY KEY, yt_id TEXT UNIQUE NOT NULL, title TEXT NOT NULL,
   language TEXT NOT NULL DEFAULT '', is_main INTEGER NOT NULL DEFAULT 0,
-  token TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ok', created REAL NOT NULL);
+  token TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ok', created REAL NOT NULL,
+  follows INTEGER,                          -- NULL: chiến dịch riêng; có số: đăng bản dịch của kênh đó
+  settings TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS goals(
   id INTEGER PRIMARY KEY, text TEXT NOT NULL, metric TEXT NOT NULL DEFAULT '',
   target REAL, deadline TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active',
-  created REAL NOT NULL);
+  created REAL NOT NULL, channel_id INTEGER);
 CREATE TABLE IF NOT EXISTS campaigns(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, strategy TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'active', created REAL NOT NULL);
+  status TEXT NOT NULL DEFAULT 'active', created REAL NOT NULL, channel_id INTEGER);
 CREATE TABLE IF NOT EXISTS videos(
   id INTEGER PRIMARY KEY, campaign_id INTEGER, title TEXT NOT NULL, angle TEXT NOT NULL DEFAULT '',
   format TEXT NOT NULL DEFAULT 'long', status TEXT NOT NULL DEFAULT 'planned',
   script TEXT, qa TEXT, error TEXT NOT NULL DEFAULT '', publish_at REAL, demo INTEGER NOT NULL DEFAULT 0,
-  approved INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
+  approved INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, channel_id INTEGER);
 CREATE TABLE IF NOT EXISTS outputs(
   id INTEGER PRIMARY KEY, video_id INTEGER NOT NULL, language TEXT NOT NULL,
   kind TEXT NOT NULL,                       -- main | channel | dub
@@ -45,8 +47,37 @@ CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, ts REAL NOT NULL, day T
   provider TEXT NOT NULL, units REAL NOT NULL, usd REAL NOT NULL, note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS stats(day TEXT NOT NULL, scope TEXT NOT NULL, ref TEXT NOT NULL,
   views INTEGER, likes INTEGER, comments INTEGER, subscribers INTEGER, PRIMARY KEY(day, scope, ref));
-CREATE TABLE IF NOT EXISTS reports(day TEXT PRIMARY KEY, body TEXT NOT NULL, facts TEXT NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS reports(day TEXT NOT NULL, body TEXT NOT NULL, facts TEXT NOT NULL, created REAL NOT NULL,
+  channel_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day, channel_id));
 """
+
+
+_migrating = threading.Lock()
+
+
+def _migrate(c: sqlite3.Connection) -> None:
+    """Bring a database from before channels had campaigns of their own up to date."""
+    cols = lambda t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")}
+    if "follows" in cols("channels") and "channel_id" in cols("reports"):
+        return
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        for t in ("goals", "campaigns", "videos"):
+            if "channel_id" not in cols(t):
+                c.execute(f"ALTER TABLE {t} ADD COLUMN channel_id INTEGER")
+        if "follows" not in cols("channels"):
+            c.execute("ALTER TABLE channels ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'")
+            c.execute("ALTER TABLE channels ADD COLUMN follows INTEGER")
+            c.execute("UPDATE channels SET follows=(SELECT id FROM channels WHERE is_main=1) WHERE is_main=0")  # trước đây kênh phụ đăng bản dịch
+        if "channel_id" not in cols("reports"):
+            c.execute("ALTER TABLE reports RENAME TO reports_old")
+            c.execute("CREATE TABLE reports(day TEXT NOT NULL, body TEXT NOT NULL, facts TEXT NOT NULL, created REAL NOT NULL, channel_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day, channel_id))")
+            c.execute("INSERT INTO reports SELECT day,body,facts,created,0 FROM reports_old")
+            c.execute("DROP TABLE reports_old")
+        c.execute("COMMIT")
+    except BaseException:
+        c.execute("ROLLBACK")
+        raise
 
 
 def conn() -> sqlite3.Connection:
@@ -56,7 +87,9 @@ def conn() -> sqlite3.Connection:
         c = sqlite3.connect(DATA / "youtool.db", timeout=30, isolation_level=None)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA journal_mode=WAL")
-        c.executescript(SCHEMA)
+        with _migrating:
+            c.executescript(SCHEMA)
+            _migrate(c)
         _local.c, _local.path = c, str(DATA)
     return c
 

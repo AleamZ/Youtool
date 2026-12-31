@@ -140,7 +140,7 @@ def test_post_and_stats(chrome):
     engine.job_stats(None)
     assert db.one("SELECT views,subscribers FROM stats WHERE scope='channel'") == {"views": 1234, "subscribers": 1050}
     assert db.one("SELECT views,likes,comments FROM stats WHERE scope='video'") == {"views": 1234, "likes": 12, "comments": 5}
-    engine.plain_report(engine.facts())
+    engine.plain_report(engine.facts(engine.channel()))
 
 
 @pytest.mark.parametrize("m", ["stuck", "warn"])

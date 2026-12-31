@@ -115,9 +115,7 @@ def register(yt_id: str, title: str, tok: str) -> dict:
                time.time(), cid)
     else:
         first = not db.one("SELECT 1 FROM channels")
-        used = {c["language"] for c in db.q("SELECT language FROM channels")}
-        lang = next((x for x in config.get("languages") if x not in used), "") if not first else config.get("languages")[0]
-        cid = db.insert("channels", yt_id=yt_id, title=title, token=tok, language=lang, is_main=int(first))
+        cid = db.insert("channels", yt_id=yt_id, title=title, token=tok, language=config.get("languages")[0], is_main=int(first))
     db.log(f"Đã kết nối kênh {title}")
     return db.one("SELECT id,title,language,is_main FROM channels WHERE id=?", cid)
 
