@@ -1,0 +1,310 @@
+"""Web server: dashboard, JSON API, Google sign-in callback and the MCP endpoint, all on one port."""
+import hashlib
+import hmac
+import os
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel
+
+from . import ai, config, db, engine, mcp_server, voice, youtube
+
+STATIC = Path(__file__).with_name("static")
+mcp_app = None
+
+
+@asynccontextmanager
+async def lifespan(_):
+    global mcp_app
+    mcp_app = mcp_server.asgi()
+    config.bootstrap()
+    threads = engine.start() if os.environ.get("YOUTOOL_ENGINE", "1") == "1" else []
+    async with mcp_server.mcp.session_manager.run():
+        yield
+    engine.stop.set()
+    engine.wake.set()
+    for t in threads:
+        t.join(2)
+
+
+web = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@web.exception_handler(ValueError)
+@web.exception_handler(youtube.YTError)
+@web.exception_handler(voice.VoiceError)
+@web.exception_handler(ai.AIError)
+@web.exception_handler(ai.CapReached)
+async def friendly(_, e):
+    return JSONResponse({"detail": str(e)}, 400)
+
+
+@web.exception_handler(httpx.HTTPError)
+async def network(_, e):
+    return JSONResponse({"detail": f"Không kết nối được dịch vụ bên ngoài ({type(e).__name__})"}, 502)
+
+
+# ---- đăng nhập ------------------------------------------------------------
+def _sign(exp: int) -> str:
+    return f"{exp}." + hmac.new(config.get("session_key").encode(), str(exp).encode(), hashlib.sha256).hexdigest()
+
+
+def signed_in(req: Request) -> bool:
+    c = req.cookies.get("yt_session", "")
+    exp = c.split(".")[0]
+    return exp.isdigit() and int(exp) > time.time() and hmac.compare_digest(c, _sign(int(exp)))
+
+
+def owner(req: Request):
+    if not signed_in(req):
+        raise HTTPException(401, "Cần đăng nhập")
+    # Trang web khác không gửi được tiêu đề này, nên không thể bấm nút thay chủ kênh.
+    if req.method != "GET" and req.headers.get("x-youtool") != "1":
+        raise HTTPException(403, "Yêu cầu không hợp lệ")
+
+
+OWNER = [Depends(owner)]
+fails: list[float] = []
+
+
+class Login(BaseModel):
+    password: str
+
+
+@web.post("/api/login")
+def login(b: Login):
+    now = time.time()
+    fails[:] = [t for t in fails if t > now - 300]
+    if len(fails) >= 10:
+        raise HTTPException(429, "Sai quá nhiều lần, hãy đợi 5 phút")
+    if not config.check_password(b.password):
+        fails.append(now)
+        raise HTTPException(401, "Sai mật khẩu")
+    r = JSONResponse({"ok": True})
+    r.set_cookie("yt_session", _sign(int(now) + 30 * 86400), max_age=30 * 86400, httponly=True, samesite="lax",
+                 secure=os.environ.get("YOUTOOL_PUBLIC_URL", "").startswith("https://"))
+    return r
+
+
+class Password(BaseModel):
+    old: str
+    new: str
+
+
+@web.post("/api/password", dependencies=OWNER)
+def password(b: Password):
+    if not config.check_password(b.old):
+        raise HTTPException(400, "Mật khẩu cũ không đúng")
+    config.set_password(b.new)
+    return {"ok": True}
+
+
+# ---- dữ liệu --------------------------------------------------------------
+@web.get("/api/state", dependencies=OWNER)
+def state():
+    vids = db.q("SELECT id,title,angle,format,status,error,publish_at,demo,approved FROM videos WHERE status!='cancelled' ORDER BY COALESCE(publish_at,created) DESC LIMIT 100")
+    outs = db.q("""SELECT o.id,o.video_id,o.language,o.kind,o.status,o.title,o.youtube_id,o.privacy,o.duration,o.audio_path IS NOT NULL audio,o.video_path IS NOT NULL video,
+        o.srt_path IS NOT NULL srt, o.thumb_path IS NOT NULL thumb,(SELECT views FROM stats WHERE scope='video' AND ref=o.youtube_id ORDER BY day DESC LIMIT 1) views FROM outputs o ORDER BY o.kind='dub',o.kind='channel',o.id""")
+    for v in vids:
+        v["outputs"] = [o for o in outs if o["video_id"] == v["id"]]
+    return {"paused": config.get("paused"), "todo": engine.todo(), "goals": engine.goals(), "campaign": engine.campaign(), "videos": vids,
+            "channels": db.q("SELECT id,title,yt_id,language,is_main,status FROM channels ORDER BY is_main DESC,id"),
+            "stats": db.q("SELECT day,SUM(views) views,SUM(subscribers) subscribers FROM stats WHERE scope='channel' GROUP BY day ORDER BY day"),
+            "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),
+            "events": db.q("SELECT ts,level,text FROM events ORDER BY id DESC LIMIT 80"), "reports": db.q("SELECT day,body FROM reports ORDER BY day DESC LIMIT 30"),
+            "usage": {p: ai.used(p) for p in ("ai", "voice", "clip")}, "settings": config.public(), "langs": config.LANGS, "redirect_uri": youtube.redirect_uri(),
+            "timezone": config.get("timezone")}
+
+
+@web.get("/api/video/{vid}", dependencies=OWNER)
+def video(vid: int):
+    return mcp_server.get_video(vid)
+
+
+@web.post("/api/settings", dependencies=OWNER)
+def settings(b: dict):
+    clean = {k: config.validate(k, v) for k, v in b.items()}  # kiểm tra hết rồi mới lưu
+    for k, v in clean.items():
+        config.put(k, v)
+    if "paused" in clean:
+        db.log("Chủ kênh đã " + ("tạm dừng" if clean["paused"] else "bật") + " vận hành tự động")
+    engine.kick()
+    return {"ok": True}
+
+
+class Goal(BaseModel):
+    text: str
+    metric: str = ""
+    target: float | None = None
+    deadline: str = ""
+
+
+@web.post("/api/goals", dependencies=OWNER)
+def goal(b: Goal):
+    gid = mcp_server.add_goal(b.text, b.metric, b.target, b.deadline)
+    engine.kick()
+    return {"id": gid}
+
+
+@web.delete("/api/goals/{gid}", dependencies=OWNER)
+def goal_done(gid: int):
+    db.update("goals", gid, status="closed")
+    return {"ok": True}
+
+
+class NewVideo(BaseModel):
+    title: str
+    angle: str = ""
+    format: str = "long"
+
+
+@web.post("/api/videos", dependencies=OWNER)
+def new_video(b: NewVideo):
+    return {"id": mcp_server.add_video(b.title, b.angle, b.format)}
+
+
+@web.post("/api/videos/{vid}/{action}", dependencies=OWNER)
+def video_action(vid: int, action: str):
+    if action == "approve":
+        engine.resume_video(vid)
+    elif action == "cancel":
+        engine.cancel_video(vid)
+    elif action == "dubbed":
+        db.run("UPDATE outputs SET status='done' WHERE video_id=? AND kind='dub'", vid)
+    else:
+        raise HTTPException(404)
+    engine.kick()
+    return {"ok": True}
+
+
+@web.post("/api/run/{kind}", dependencies=OWNER)
+def run_now(kind: str):
+    if kind not in ("report", "stats", "strategy"):
+        raise HTTPException(404)
+    if config.get("paused"):
+        raise ValueError("Hệ thống đang tạm dừng. Hãy bấm Bắt đầu trước.")
+    db.enqueue(kind)
+    return {"ok": True}
+
+
+@web.get("/api/voices", dependencies=OWNER)
+def voices():
+    return voice.list_voices()
+
+
+@web.get("/api/mcp", dependencies=OWNER)
+def mcp_info():
+    return {"token": config.get("mcp_token")}
+
+
+FILES = {"video": ("video_path", "video/mp4", "mp4"), "audio": ("audio_path", "audio/mp4", "m4a"), "srt": ("srt_path", "text/plain", "srt"), "thumb": ("thumb_path", "image/jpeg", "jpg")}
+
+
+@web.get("/files/{oid}/{what}", dependencies=OWNER)
+def files(oid: int, what: str, dl: int = 0):
+    o = db.one("SELECT * FROM outputs WHERE id=?", oid)
+    if not o or what not in FILES or not o[FILES[what][0]] or not Path(o[FILES[what][0]]).exists():
+        raise HTTPException(404, "File không còn trên máy chủ")
+    col, mime, ext = FILES[what]
+    return FileResponse(o[col], media_type=mime, filename=f"video{o['video_id']}-{o['language']}.{ext}" if dl else None)
+
+
+# ---- kết nối YouTube ------------------------------------------------------
+@web.post("/api/youtube/connect", dependencies=OWNER)
+def yt_connect():
+    return {"url": youtube.auth_url()}
+
+
+class Paste(BaseModel):
+    url: str
+
+
+@web.post("/api/youtube/finish", dependencies=OWNER)
+def yt_finish(b: Paste):
+    qs = parse_qs(urlparse(b.url.strip()).query)
+    if "code" not in qs:
+        raise ValueError("Đường dẫn này không có mã xác nhận của Google")
+    return youtube.finish_login(qs["code"][0], qs.get("state", [""])[0])
+
+
+@web.get("/oauth/callback")
+def yt_callback(req: Request, code: str = "", state: str = "", error: str = ""):
+    if not signed_in(req):
+        return RedirectResponse("/")
+    try:
+        if error or not code:
+            raise ValueError(f"Google báo: {error or 'thiếu mã'}")
+        youtube.finish_login(code, state)
+        return RedirectResponse("/#ketnoi")
+    except (ValueError, youtube.YTError) as e:
+        db.log(str(e), "error")
+        return RedirectResponse("/#nhatky")
+
+
+class Channel(BaseModel):
+    language: str
+    is_main: bool = False
+
+
+@web.post("/api/channels/{cid}", dependencies=OWNER)
+def channel(cid: int, b: Channel):
+    if b.language not in config.LANGS:
+        raise ValueError("Ngôn ngữ không được hỗ trợ")
+    if b.is_main:
+        db.run("UPDATE channels SET is_main=(id=?)", cid)
+    db.update("channels", cid, language=b.language)
+    langs = config.get("languages")
+    if b.language not in langs:
+        config.put("languages", langs + [b.language])
+    return {"ok": True}
+
+
+@web.delete("/api/channels/{cid}", dependencies=OWNER)
+def channel_remove(cid: int):
+    ch = db.one("SELECT * FROM channels WHERE id=?", cid)
+    if not ch:
+        raise HTTPException(404)
+    try:  # trả lại quyền cho Google, rồi xóa số liệu đã lấy từ kênh này
+        httpx.post("https://oauth2.googleapis.com/revoke", data={"token": config.decrypt(ch["token"])}, timeout=15)
+    except (httpx.HTTPError, RuntimeError):
+        db.log("Chưa báo được cho Google thu hồi quyền. Hãy gỡ quyền tại myaccount.google.com/permissions", "warn")
+    db.run("DELETE FROM stats WHERE ref=? OR ref IN(SELECT youtube_id FROM outputs WHERE channel_id=?)", ch["yt_id"], cid)
+    db.run("DELETE FROM channels WHERE id=?", cid)
+    if ch["is_main"]:
+        db.run("UPDATE channels SET is_main=1 WHERE id=(SELECT MIN(id) FROM channels)")
+    youtube._cache.pop(cid, None)
+    db.log(f"Đã ngắt kết nối kênh {ch['title']}")
+    return {"ok": True}
+
+
+@web.get("/health")
+def health():
+    db.one("SELECT 1")
+    return {"ok": True}
+
+
+@web.get("/")
+def index():
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+async def app(scope, receive, send):
+    """/mcp needs its access token; everything else goes to the dashboard."""
+    if scope["type"] == "http" and scope["path"].rstrip("/") == "/mcp":
+        got = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
+        if not hmac.compare_digest(got.encode(), f"Bearer {config.get('mcp_token')}".encode()):
+            await JSONResponse({"error": "unauthorized"}, 401)(scope, receive, send)
+            return
+        await mcp_app({**scope, "path": "/mcp"}, receive, send)
+    else:
+        async def secure(m):
+            if m["type"] == "http.response.start":
+                m["headers"] = [*m.get("headers", []), (b"x-frame-options", b"DENY"), (b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"no-referrer"),
+                                (b"content-security-policy", b"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:")]
+            await send(m)
+        await web(scope, receive, secure)

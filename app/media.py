@@ -1,0 +1,422 @@
+"""Turns a script into finished files: scene animation, 3D shots, AI clips, captions, thumbnail."""
+import hashlib
+import json
+import math
+import os
+import random
+import shutil
+import subprocess
+import time
+import unicodedata
+from functools import lru_cache
+from pathlib import Path
+
+import httpx
+from fontTools.ttLib import TTFont
+from PIL import Image, ImageDraw, ImageFont
+
+from . import ai, config, db, voice
+
+FPS = 30
+FAL = os.environ.get("YOUTOOL_FAL_API", "https://queue.fal.run")
+PALETTES = [("#0b1026", "#1d3b8b", "#ffb703"), ("#10231c", "#1f7a5c", "#ffd166"), ("#23102b", "#7b2d8b", "#5ce1e6"),
+            ("#2a1210", "#a63d2f", "#ffe0a3"), ("#101820", "#33576b", "#ff7a59")]
+FAMILY = {"en": "DejaVu Sans", "ja": "Noto Sans CJK JP", "ko": "Noto Sans CJK KR", "zh": "Noto Sans CJK SC", "th": "Noto Sans Thai", "hi": "Noto Sans Devanagari"}
+NO_SPACE = ("ja", "zh", "th")
+
+
+class RenderError(Exception):
+    pass
+
+
+def ff(*args, timeout=3600, **kw):
+    p = subprocess.run(["ffmpeg", "-y", "-v", "error", *map(str, args)], capture_output=True, timeout=timeout, **kw)
+    if p.returncode:
+        raise RenderError("ffmpeg: " + p.stderr.decode(errors="replace")[-400:])
+
+
+# ---- chữ ------------------------------------------------------------------
+@lru_cache
+def _face(lang: str) -> tuple[str, int, frozenset]:
+    if lang == "ar":
+        lang = "en"  # DejaVu có đủ chữ Ả Rập lẫn Latin
+    name = FAMILY.get(lang, "Noto Sans") + ":bold"
+    f, i = subprocess.run(["fc-match", "-f", "%{file}|%{index}", name], capture_output=True, text=True, timeout=30).stdout.split("|")
+    idx = int(i) & 0xFFFF
+    return f, idx, frozenset(TTFont(f, fontNumber=idx, lazy=True).getBestCmap())
+
+
+@lru_cache(maxsize=256)
+def _font(path, idx, size):
+    return ImageFont.truetype(path, size, index=idx)
+
+
+def _runs(text, lang, size):
+    """Split into pieces so characters missing from the language font fall back to a general one."""
+    main, spare = _face(lang), _face("en")
+    out = []
+    for ch in text:
+        face = main if ord(ch) in main[2] or ord(ch) not in spare[2] else spare
+        if out and (out[-1][1] is face or unicodedata.category(ch) in ("Mn", "Mc", "Zs")):
+            out[-1][0] += ch
+        else:
+            out.append([ch, face])
+    return [(t, _font(f[0], f[1], size)) for t, f in out]
+
+
+def width(text, lang, size):
+    return sum(f.getlength(t) for t, f in _runs(text, lang, size))
+
+
+def wrap(text, lang, size, max_w):
+    units = [w + " " for w in text.split()]
+    if lang in NO_SPACE:
+        units = []
+        for ch in text:
+            if units and unicodedata.category(ch) == "Mn":
+                units[-1] += ch
+            else:
+                units.append(ch)
+    lines, cur = [], ""
+    for u in units:
+        if cur and width((cur + u).rstrip(), lang, size) > max_w:
+            lines.append(cur.rstrip())
+            cur = ""
+        cur += u
+    return lines + ([cur.rstrip()] if cur.strip() else [])
+
+
+def fit(text, lang, size, max_w, max_lines):
+    while True:
+        lines = wrap(text, lang, size, max_w)
+        if size <= 24 or (len(lines) <= max_lines and all(width(x, lang, size) <= max_w for x in lines)):
+            return lines[:max_lines], size
+        size = int(size * .9)
+
+
+def put(d, x, y, text, lang, size, fill, align="center", stroke=0):
+    w = width(text, lang, size)
+    x -= {"center": w / 2, "left": 0, "right": w}[align]
+    for t, f in _runs(text, lang, size):
+        d.text((x, y), t, font=f, fill=fill, anchor="ls", stroke_width=stroke, stroke_fill=(0, 0, 0, fill[3] if len(fill) > 3 else 255))
+        x += f.getlength(t)
+
+
+def rgb(h, a=255):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) + (a,)
+
+
+def ease(x):
+    x = max(0.0, min(1.0, x))
+    return 1 - (1 - x) ** 3
+
+
+# ---- vẽ từng cảnh ---------------------------------------------------------
+def scene_state(sc, t, dur, caps):
+    """Everything that changes on screen at time t. Same state means the previous frame is reused."""
+    n = max(len(sc["points"]), len(sc["bars"]), 1)
+    step = min(1.2, dur * .6 / n)
+    items = tuple(round(ease((t - .4 - i * step) / .6), 2) for i in range(n))
+    cap = next((i for i, c in enumerate(caps) if c[0] <= t < c[1]), -1)
+    return round(ease(t / .6), 2), items, cap
+
+
+def draw(sc, state, caps, size, lang, pal, over_video):
+    W, H = size
+    U = min(W, H) / 1080
+    tall = H > W
+    im = Image.new("RGBA", size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    head, items, cap = state
+    white, accent = rgb("#ffffff", int(255 * head)), rgb(pal[2])
+    kind = sc["visual"]
+    big = kind in ("title", "quote")
+    margin = W * .09
+    align = "right" if lang == "ar" else "left"
+    edge = W - margin if lang == "ar" else margin
+    lines, fs = fit(sc["heading"], lang, int((104 if big else 66) * U), W - 2 * margin, 4 if big else 2)
+    lh = fs * 1.25
+    if over_video:
+        y = H * .16 if tall else H * .82 - lh * (len(lines) - 1)
+        top = y - fs * 1.4
+        d.rounded_rectangle((margin * .5, top, W - margin * .5, top + lh * len(lines) + fs * .8), 24 * U, fill=(0, 0, 0, int(150 * head)))
+    elif big:
+        y = H * .47 - lh * (len(lines) - 1) / 2
+    else:
+        y = H * (.2 if tall else .19)
+    y0 = y
+    for ln in lines:
+        put(d, W / 2 if big or over_video else edge, y + (1 - head) * 40 * U, ln, lang, fs, white, "center" if big or over_video else align)
+        y += lh
+    if not over_video:
+        bar = (W * .16 if big else W * .1) * head
+        by = y - lh * .55
+        x0 = W / 2 - bar / 2 if big else (edge - bar if lang == "ar" else edge)
+        d.rounded_rectangle((x0, by, x0 + bar, by + 9 * U), 4 * U, fill=accent)
+        if kind == "quote":
+            put(d, W / 2, y0 - fs * .9, "“", "en", int(200 * U), rgb(pal[2], int(255 * head)))
+    if kind == "points":
+        y = max(y + 40 * U, H * .36)
+        for i, p in enumerate(sc["points"][:4]):
+            k = items[i]
+            pl, ps = fit(p, lang, int(58 * U), W - 2 * margin - 110 * U, 2)
+            col, s = rgb("#ffffff", int(255 * k)), 1 if lang != "ar" else -1
+            cx = edge + s * 32 * U
+            d.ellipse((cx - 32 * U, y - 48 * U, cx + 32 * U, y + 16 * U), fill=rgb(pal[2], int(255 * k)))
+            put(d, cx, y - 2 * U, str(i + 1), "en", int(38 * U), rgb(pal[0], int(255 * k)))
+            for j, ln in enumerate(pl):
+                put(d, edge + s * (100 + (1 - k) * 50) * U, y + j * ps * 1.2, ln, lang, ps, col, align)
+            y += 90 * U + ps * 1.2 * (len(pl) - 1) + 45 * U
+    elif kind == "stat":
+        st, ss = fit(sc["stat"], lang, int(300 * U), W - 2 * margin, 1)
+        put(d, W / 2, H * .6, st[0] if st else "", lang, max(8, int(ss * (.7 + .3 * items[0]))), rgb(pal[2], int(255 * items[0])))
+    elif kind == "bars":
+        bars = sc["bars"][:6]
+        peak = max([b["value"] for b in bars] + [1e-9])
+        base, area, slot = H * (.72 if tall else .8), H * (.34 if tall else .42), (W - 2 * margin) / len(bars)
+        for i, b in enumerate(bars):
+            k, x = items[i], margin + slot * (i + .5)
+            h = max(6 * U, area * b["value"] / peak * k)
+            bw = min(slot * .3, 130 * U)
+            d.rounded_rectangle((x - bw, base - h, x + bw, base), 12 * U, fill=accent if b["value"] == peak else rgb("#ffffff", 170))
+            put(d, x, base - h - 18 * U, f"{b['value']:g}", "en", int(42 * U), rgb("#ffffff", int(255 * k)))
+            ll, ls = fit(b["label"], lang, int(38 * U), slot * .92, 2)
+            for j, ln in enumerate(ll):
+                put(d, x, base + 52 * U + j * ls * 1.15, ln, lang, ls, rgb("#ffffff"))
+    if cap >= 0:  # chỉ Shorts mới in phụ đề lên hình
+        cl, cs = fit(caps[cap][2], lang, int(62 * U), W * .84, 2)
+        for j, ln in enumerate(cl):
+            put(d, W / 2, H * .82 + j * cs * 1.25, ln, lang, cs, rgb("#ffffff"), stroke=max(2, int(6 * U)))
+    return im
+
+
+# ---- nguồn hình 3D và AI --------------------------------------------------
+def _cache(kind, spec) -> Path:
+    p = db.DATA / "clips"
+    p.mkdir(parents=True, exist_ok=True)
+    return p / f"{kind}-{hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:20]}.mp4"
+
+
+def blender_clip(sc, size, pal) -> Path:
+    """A seamless 4-second 3D loop. Cached, so every language version shares it."""
+    q = float(os.environ.get("YOUTOOL_BLENDER_QUALITY", "1"))
+    tall = size[1] > size[0]
+    w, h = (int(540 * q) // 2 * 2, int(960 * q) // 2 * 2) if tall else (int(960 * q) // 2 * 2, int(540 * q) // 2 * 2)
+    bg = [(int(pal[1][i:i + 2], 16) / 255) ** 2.2 for i in (1, 3, 5)]
+    spec = {"objects": sc["objects"][:8], "width": w, "height": h, "fps": 15, "frames": 60, "samples": max(4, int(24 * q)), "bg": bg}
+    url = config.get("render_node_url")
+    out = _cache("node" if url else "blender", spec)
+    if out.exists():
+        return out
+    tmp = out.with_suffix(".part.mp4")
+    if url:  # máy dựng riêng (Unity hoặc GPU): nhận JSON, trả về MP4
+        tok = config.get("render_node_token")
+        r = httpx.post(url, json={**spec, "heading": sc["heading"]}, timeout=1800, headers={"Authorization": f"Bearer {tok}"} if tok else {})
+        if r.status_code >= 400:
+            raise RenderError(f"Máy dựng hình trả lỗi {r.status_code}")
+        tmp.write_bytes(r.content)
+        voice.duration(tmp)
+    else:
+        if not shutil.which("blender"):
+            raise RenderError("Chưa cài Blender")
+        work = out.with_suffix("")
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        (work / "spec.json").write_text(json.dumps(spec))
+        p = subprocess.run(["blender", "-b", "--factory-startup", "--python-exit-code", "3", "-P", str(Path(__file__).with_name("blender_scene.py")),
+                            "--", str(work / "spec.json"), str(work / "f_")], capture_output=True, text=True, timeout=3600)
+        if p.returncode or len(list(work.glob("f_*.png"))) != spec["frames"]:
+            raise RenderError("Blender lỗi: " + (p.stderr or p.stdout)[-300:])
+        ff("-framerate", 15, "-i", work / "f_%04d.png", "-vf", "hqdn3d=3:3:4:4", "-c:v", "libx264", "-crf", 16, "-pix_fmt", "yuv420p", tmp)
+        shutil.rmtree(work)
+    tmp.replace(out)
+    return out
+
+
+def ai_clip(sc, size, dur) -> Path:
+    model = config.get("fal_model")
+    spec = {"model": model, "prompt": sc["video_prompt"], "duration": str(max(3, min(15, math.ceil(dur)))),
+            "aspect_ratio": "9:16" if size[1] > size[0] else "16:9"}
+    out = _cache("ai", {k: v for k, v in spec.items() if k != "duration"})
+    if out.exists():
+        return out
+    key = config.get("fal_key")
+    if not key:
+        raise RenderError("Chưa nhập fal.ai key")
+    head, ticket = {"Authorization": f"Key {key}"}, out.with_suffix(".json")
+    if not ticket.exists():
+        if ai.used("clip")["n"] >= config.get("cap_ai_clips"):
+            raise RenderError("Hết hạn mức clip AI trong ngày")
+        r = httpx.post(f"{FAL}/{model}", headers=head, json={k: v for k, v in spec.items() if k != "model"}, timeout=60)
+        if r.status_code >= 400:
+            raise RenderError(f"fal.ai trả lỗi {r.status_code}: {r.text[:200]}")
+        ticket.write_text(r.text)  # nhớ yêu cầu đã trả tiền để khởi động lại không đặt hai lần
+        ai.record("clip", float(spec["duration"]), 0, model)
+    t = json.loads(ticket.read_text())
+    for _ in range(180):
+        st = httpx.get(t["status_url"], headers=head, timeout=60).json()
+        if st.get("status") == "COMPLETED":
+            break
+        time.sleep(float(os.environ.get("YOUTOOL_POLL", "5")))
+    else:
+        raise RenderError("Clip AI chưa xong sau 15 phút")
+    res = {} if st.get("error") else httpx.get(t["response_url"], headers=head, timeout=60).json()
+    if not (res.get("video") or {}).get("url"):
+        ticket.unlink()
+        raise RenderError("Clip AI thất bại: " + str(st.get("error") or res)[:200])
+    tmp = out.with_suffix(".part.mp4")
+    with httpx.stream("GET", res["video"]["url"], timeout=300, follow_redirects=True) as r, open(tmp, "wb") as f:
+        r.raise_for_status()
+        for b in r.iter_bytes():
+            f.write(b)
+    tmp.replace(out)
+    ticket.unlink()
+    return out
+
+
+# ---- ghép video -----------------------------------------------------------
+def render_scene(sc, audio, caps, size, lang, pal, out: Path):
+    if out.exists():
+        return
+    W, H = size
+    dur = voice.duration(audio) + .35
+    clip, sc = None, dict(sc)
+    try:
+        if sc["visual"] == "blender" and config.get("use_blender"):
+            clip = blender_clip(sc, size, pal)
+        elif sc["visual"] == "ai_video" and config.get("use_ai_video"):
+            clip = ai_clip(sc, size, dur)
+    except (RenderError, httpx.HTTPError, subprocess.TimeoutExpired, ValueError, KeyError) as e:
+        db.log(f"Dùng cảnh chữ thay cho {sc['visual']}: {e}", "warn")
+    if not clip and sc["visual"] in ("blender", "ai_video"):
+        sc["visual"] = "title"
+    out.with_suffix(".clip").write_text(str(clip or ""))
+    if clip:
+        bg = ["-stream_loop", "-1", "-i", clip]
+        base = f"[0:v]fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},setsar=1[b]"
+    else:
+        c0, c1 = pal[0].replace("#", "0x"), pal[1].replace("#", "0x")
+        bg = ["-f", "lavfi", "-i", f"gradients=s={W}x{H}:r={FPS}:c0={c0}:c1={c1}:x0=0:y0=0:x1={W}:y1={H}:speed=0.008:d={dur + 1}"]
+        base = "[0:v]setsar=1[b]"
+    tmp = out.with_suffix(".part.mkv")
+    burn = caps if H > W else []
+    cmd = ["ffmpeg", "-y", "-v", "error", *map(str, bg), "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
+           "-i", str(audio), "-filter_complex", f"{base};[b][1:v]overlay=shortest=1:format=auto,format=yuv420p[v];[2:a]aresample=48000,aformat=channel_layouts=stereo,apad[a]",
+           "-map", "[v]", "-map", "[a]", "-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-r", str(FPS), "-c:a", "pcm_s16le", str(tmp)]
+    err = open(out.with_suffix(".log"), "w+b")
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=err)
+    last, buf = None, b""
+    try:
+        for n in range(math.ceil(dur * FPS) + 1):
+            st = scene_state(sc, n / FPS, dur, burn)
+            if st != last:
+                buf, last = draw(sc, st, burn, size, lang, pal, bool(clip)).tobytes(), st
+            p.stdin.write(buf)
+        p.stdin.close()
+    except BrokenPipeError:
+        pass
+    finally:
+        rc = p.wait(timeout=600)
+    if rc:
+        err.seek(0)
+        raise RenderError("ffmpeg: " + err.read().decode(errors="replace")[-400:])
+    tmp.replace(out)
+
+
+def narrate(script, lang, work: Path) -> list[tuple[Path, list]]:
+    out, prev = [], ""
+    for i, sc in enumerate(script["scenes"]):
+        f = work / f"a{i:02}.mp3"
+        out.append((f, voice.speak(sc["narration"], lang, f, prev)))
+        prev = sc["narration"]
+    return out
+
+
+def build(script, lang, fmt, seed, work: Path) -> dict:
+    """Full render for one language. Finished scenes are kept, so a restart continues where it stopped."""
+    work.mkdir(parents=True, exist_ok=True)
+    size = (1080, 1920) if fmt == "short" else (1920, 1080)
+    pal = PALETTES[seed % len(PALETTES)]
+    clips = narrate(script, lang, work)
+    chunks, at = [], 0.0
+    for i, (sc, (aud, caps)) in enumerate(zip(script["scenes"], clips)):
+        seg = work / f"s{i:02}.mkv"
+        render_scene(sc, aud, caps, size, lang, pal, seg)
+        chunks += [(at + a, at + b, x) for a, b, x in caps]
+        at += voice.duration(seg)
+    lst = work / "list.txt"
+    lst.write_text("".join(f"file 's{i:02}.mkv'\n" for i in range(len(clips))))
+    out = work / "video.mp4"
+    music = sorted((db.DATA / "music").glob("*.mp3"))
+    mus = ["-stream_loop", "-1", "-i", random.Random(seed).choice(music)] if music else []
+    af = ("[1:a]volume=0.09[m];[0:a][m]amix=inputs=2:duration=first:normalize=0," if music else "[0:a]") + "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]"
+    ff("-f", "concat", "-safe", 0, "-i", lst, *mus, "-filter_complex", af, "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+       "-movflags", "+faststart", work / "video.part.mp4")
+    (work / "video.part.mp4").replace(out)
+    (work / "video.srt").write_text(voice.srt(chunks))
+    thumbnail(script, lang, size, pal, work)
+    return {"video_path": str(out), "srt_path": str(work / "video.srt"), "thumb_path": str(work / "thumb.jpg"), "duration": voice.duration(out)}
+
+
+def dub(script, lang, main_work: Path, work: Path) -> dict:
+    """A dubbed audio track that matches the main video's timing scene by scene."""
+    work.mkdir(parents=True, exist_ok=True)
+    clips = narrate(script, lang, work)
+    chunks, at, parts = [], 0.0, []
+    for i, (aud, caps) in enumerate(clips):
+        slot = voice.duration(main_work / f"s{i:02}.mkv")
+        speed = min(2.0, max(1.0, voice.duration(aud) / max(.5, slot - .1)))
+        part = work / f"d{i:02}.wav"
+        ff("-i", aud, "-af", f"atempo={speed:.4f},aresample=48000,apad", "-ac", 2, "-t", f"{slot:.3f}", part)
+        parts.append(f"file '{part.name}'\n")
+        chunks += [(at + a / speed, at + min(b / speed, slot), x) for a, b, x in caps if a / speed < slot]
+        at += slot
+    (work / "list.txt").write_text("".join(parts))
+    ff("-f", "concat", "-safe", 0, "-i", work / "list.txt", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000", "-c:a", "aac", "-b:a", "192k", work / "dub.m4a")
+    (work / "video.srt").write_text(voice.srt(chunks))
+    return {"audio_path": str(work / "dub.m4a"), "srt_path": str(work / "video.srt"), "duration": voice.duration(work / "dub.m4a")}
+
+
+def thumbnail(script, lang, size, pal, work: Path):
+    W, H = (1080, 1920) if size[1] > size[0] else (1280, 720)
+    U = min(W, H) / 720
+    grab = next((c for i in range(len(script["scenes"])) if (c := (work / f"s{i:02}.clip").read_text())), None)
+    im = Image.new("RGB", (W, H), rgb(pal[1])[:3])
+    if grab:  # lấy từ clip gốc để không dính chữ và phụ đề
+        ff("-ss", .5, "-i", grab, "-frames:v", 1, work / "grab.png")
+        g = Image.open(work / "grab.png").convert("RGB")
+        k = max(W / g.width, H / g.height)
+        g = g.resize((math.ceil(g.width * k), math.ceil(g.height * k)))
+        im.paste(g, ((W - g.width) // 2, (H - g.height) // 2))
+    shade = Image.linear_gradient("L").resize((W, H)).point(lambda v: int(v * .85))
+    im.paste(Image.new("RGB", (W, H), rgb(pal[0])[:3]), (0, 0), shade)
+    d = ImageDraw.Draw(im)
+    lines, fs = fit(script["thumbnail_text"], lang, int(150 * U), W * .88, 3)
+    y = H * .9 - fs * 1.12 * (len(lines) - 1)
+    d.rectangle((W * .06, y - fs * 1.25, W * .06 + 160 * U, y - fs * 1.25 + 14 * U), fill=rgb(pal[2])[:3])
+    for i, ln in enumerate(lines):
+        put(d, W * .06, y + i * fs * 1.12, ln, lang, fs, rgb(pal[2] if i == len(lines) - 1 else "#ffffff"), "left", stroke=int(5 * U))
+    im.save(work / "thumb.jpg", quality=90)
+
+
+def check(path, fmt, lang) -> list[str]:
+    """Technical checks before anything can be uploaded."""
+    p = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path], capture_output=True, text=True, timeout=60)
+    info = db.loads(p.stdout, {})
+    st = {s["codec_type"]: s for s in info.get("streams", [])}
+    bad = []
+    if "video" not in st or "audio" not in st:
+        return [f"{lang}: file thiếu hình hoặc tiếng"]
+    want = (1080, 1920) if fmt == "short" else (1920, 1080)
+    if (st["video"]["width"], st["video"]["height"]) != want:
+        bad.append(f"{lang}: sai kích thước hình")
+    dur = float(info["format"]["duration"])
+    if fmt == "short" and dur > 180:
+        bad.append(f"{lang}: Shorts dài quá 3 phút")
+    if abs(float(st["video"].get("duration", dur)) - float(st["audio"].get("duration", dur))) > 1:
+        bad.append(f"{lang}: hình và tiếng lệch nhau")
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-i", path, "-vn", "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True, timeout=600)
+    vol = [ln for ln in p.stderr.splitlines() if "mean_volume" in ln]
+    if not vol or float(vol[0].split("mean_volume:")[1].split()[0]) < -45:
+        bad.append(f"{lang}: gần như không có tiếng")
+    return bad

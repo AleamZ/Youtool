@@ -1,0 +1,105 @@
+"""SQLite storage. One file, WAL mode, one connection per thread."""
+import json
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+DATA = Path(os.environ.get("YOUTOOL_DATA", "./data")).resolve()
+_local = threading.local()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS channels(
+  id INTEGER PRIMARY KEY, yt_id TEXT UNIQUE NOT NULL, title TEXT NOT NULL,
+  language TEXT NOT NULL DEFAULT '', is_main INTEGER NOT NULL DEFAULT 0,
+  token TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ok', created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS goals(
+  id INTEGER PRIMARY KEY, text TEXT NOT NULL, metric TEXT NOT NULL DEFAULT '',
+  target REAL, deadline TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active',
+  created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS campaigns(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, strategy TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active', created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS videos(
+  id INTEGER PRIMARY KEY, campaign_id INTEGER, title TEXT NOT NULL, angle TEXT NOT NULL DEFAULT '',
+  format TEXT NOT NULL DEFAULT 'long', status TEXT NOT NULL DEFAULT 'planned',
+  script TEXT, qa TEXT, error TEXT NOT NULL DEFAULT '', publish_at REAL, demo INTEGER NOT NULL DEFAULT 0,
+  approved INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS outputs(
+  id INTEGER PRIMARY KEY, video_id INTEGER NOT NULL, language TEXT NOT NULL,
+  kind TEXT NOT NULL,                       -- main | channel | dub
+  channel_id INTEGER, status TEXT NOT NULL DEFAULT 'pending',
+  title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]',
+  video_path TEXT, audio_path TEXT, srt_path TEXT, thumb_path TEXT, duration REAL,
+  upload_url TEXT, youtube_id TEXT, privacy TEXT, extras_done INTEGER NOT NULL DEFAULT 0,
+  published REAL, UNIQUE(video_id, language));
+CREATE TABLE IF NOT EXISTS jobs(
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, ref INTEGER, status TEXT NOT NULL DEFAULT 'queued',
+  run_at REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+  created REAL NOT NULL, updated REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS jobs_due ON jobs(status, run_at);
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts REAL NOT NULL, level TEXT NOT NULL, text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, ts REAL NOT NULL, day TEXT NOT NULL,
+  provider TEXT NOT NULL, units REAL NOT NULL, usd REAL NOT NULL, note TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS stats(day TEXT NOT NULL, scope TEXT NOT NULL, ref TEXT NOT NULL,
+  views INTEGER, likes INTEGER, comments INTEGER, subscribers INTEGER, PRIMARY KEY(day, scope, ref));
+CREATE TABLE IF NOT EXISTS reports(day TEXT PRIMARY KEY, body TEXT NOT NULL, facts TEXT NOT NULL, created REAL NOT NULL);
+"""
+
+
+def conn() -> sqlite3.Connection:
+    c = getattr(_local, "c", None)
+    if c is None or _local.path != str(DATA):
+        DATA.mkdir(parents=True, exist_ok=True)
+        c = sqlite3.connect(DATA / "youtool.db", timeout=30, isolation_level=None)
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA journal_mode=WAL")
+        c.executescript(SCHEMA)
+        _local.c, _local.path = c, str(DATA)
+    return c
+
+
+def q(sql, *a) -> list[dict]:
+    return [dict(r) for r in conn().execute(sql, a).fetchall()]
+
+
+def one(sql, *a) -> dict | None:
+    r = conn().execute(sql, a).fetchone()
+    return dict(r) if r else None
+
+
+def run(sql, *a) -> int:
+    """Execute a write; returns the new row id for INSERT, else the affected row count."""
+    cur = conn().execute(sql, a)
+    return cur.lastrowid if sql.lstrip()[:6].upper() == "INSERT" else cur.rowcount
+
+
+def insert(table: str, **kw) -> int:
+    kw.setdefault("created", time.time())
+    return run(f"INSERT INTO {table}({','.join(kw)}) VALUES({','.join('?' * len(kw))})", *kw.values())
+
+
+def update(table: str, id_: int, **kw) -> int:
+    return run(f"UPDATE {table} SET {','.join(k + '=?' for k in kw)} WHERE id=?", *kw.values(), id_)
+
+
+def log(text: str, level: str = "info") -> None:
+    run("INSERT INTO events(ts,level,text) VALUES(?,?,?)", time.time(), level, text[:2000])
+    print(f"[{level}] {text[:500]}", flush=True)
+
+
+def enqueue(kind: str, ref: int | None = None, run_at: float | None = None) -> int | None:
+    """Queue a job unless the same one is already waiting or running."""
+    if one("SELECT 1 FROM jobs WHERE kind=? AND ref IS ? AND status IN('queued','running')", kind, ref):
+        return None
+    now = time.time()
+    return run("INSERT INTO jobs(kind,ref,run_at,created,updated) VALUES(?,?,?,?,?)", kind, ref, run_at or now, now, now)
+
+
+def loads(s, default=None):
+    try:
+        return json.loads(s) if s else default
+    except ValueError:
+        return default

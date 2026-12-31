@@ -1,0 +1,119 @@
+"""Shapes the AI must return. Everything downstream trusts only these validated models."""
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class M(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Strategy(M):
+    name: str
+    audience: str
+    positioning: str = Field(description="Điều khiến kênh khác biệt, không thể nhầm với kênh AI hàng loạt")
+    pillars: list[str] = Field(description="3-5 trụ cột nội dung")
+    format_mix: str
+    phases: list[str] = Field(description="Các giai đoạn, mỗi giai đoạn có mốc đo được")
+    language_notes: str = Field(description="Cách điều chỉnh cho từng thị trường")
+    risks: str
+    channel_description: str = Field(description="Mô tả kênh, dưới 900 ký tự")
+    channel_keywords: list[str]
+
+
+class Idea(M):
+    title: str
+    angle: str = Field(description="Góc nhìn riêng và lý do người xem sẽ bấm")
+    format: Literal["long", "short"]
+
+
+class Ideas(M):
+    ideas: list[Idea]
+
+
+COLORS = ["blue", "orange", "green", "red", "yellow", "purple", "white", "gray"]
+Color = Literal["blue", "orange", "green", "red", "yellow", "purple", "white", "gray"]
+
+
+class Obj3D(M):
+    shape: Literal["cube", "sphere", "cylinder", "cone", "torus", "monkey"]
+    color: Color
+    x: float
+    y: float
+    z: float
+    size: float
+    motion: Literal["none", "spin", "bounce", "orbit", "grow"]
+
+    @field_validator("x", "y", "z", "size")
+    @classmethod
+    def bound(cls, v):
+        return max(-10.0, min(10.0, v))
+
+
+class Bar(M):
+    label: str
+    value: float
+
+
+class Scene(M):
+    narration: str = Field(description="Lời đọc của cảnh, 1-4 câu")
+    visual: Literal["title", "points", "stat", "bars", "quote", "blender", "ai_video"]
+    heading: str = Field(description="Chữ lớn trên màn hình, tối đa 60 ký tự")
+    points: list[str] = Field(description="Cho 'points': 2-4 ý ngắn; nếu không thì []")
+    stat: str = Field(description="Cho 'stat': con số lớn, ví dụ '73%'; nếu không thì ''")
+    bars: list[Bar] = Field(description="Cho 'bars': 2-6 cột; nếu không thì []")
+    objects: list[Obj3D] = Field(description="Cho 'blender': 1-8 vật thể 3D; nếu không thì []")
+    video_prompt: str = Field(description="Cho 'ai_video': mô tả cảnh quay bằng tiếng Anh; nếu không thì ''")
+
+    @model_validator(mode="after")
+    def complete(self):
+        need = {"points": self.points, "stat": self.stat, "bars": self.bars, "blender": self.objects, "ai_video": self.video_prompt}
+        if self.visual in need and not need[self.visual]:
+            raise ValueError(f"cảnh '{self.visual}' thiếu dữ liệu hình")
+        if not self.narration.strip():
+            raise ValueError("cảnh thiếu lời đọc")
+        if any(b.value < 0 for b in self.bars):
+            raise ValueError("biểu đồ cột không nhận số âm")
+        return self
+
+
+class Script(M):
+    title: str
+    description: str
+    tags: list[str]
+    thumbnail_text: str = Field(description="2-5 từ")
+    sources: list[str] = Field(description="URL nguồn cho các số liệu; [] nếu không có")
+    realistic_ai: bool = Field(description="True nếu có cảnh AI trông như thật cần khai báo với YouTube")
+    scenes: list[Scene]
+
+    @model_validator(mode="after")
+    def size(self):
+        if not 1 <= len(self.scenes) <= 40:
+            raise ValueError("kịch bản cần 1-40 cảnh")
+        return self
+
+
+class TScene(M):
+    narration: str
+    heading: str
+    points: list[str]
+    stat: str
+    bar_labels: list[str]
+
+
+class Translation(M):
+    title: str
+    description: str
+    tags: list[str]
+    thumbnail_text: str
+    scenes: list[TScene]
+
+
+class Review(M):
+    ok: bool
+    score: int = Field(description="0-100")
+    issues: list[str]
+
+
+class ReportText(M):
+    body: str = Field(description="Báo cáo Markdown ngắn gọn")
