@@ -34,15 +34,21 @@ Mục **Kết nối**, chọn bộ não **Chạy thử, không cần key**. Thê
 
 ## Kết nối thật
 
-### 1. YouTube (đăng nhập một lần)
+### 1. YouTube
 
-1. Tạo kênh tại youtube.com nếu chưa có. API của Google không tạo được kênh mới.
-2. Vào console.cloud.google.com, tạo project, bật **YouTube Data API v3**.
-3. Trong **Google Auth Platform**, chọn đối tượng **External**, điền tên ứng dụng và email.
-4. Chuyển trạng thái sang **In production**. Nếu để **Testing**, quyền đăng nhập hết hạn sau 7 ngày và kênh sẽ dừng.
-5. Tạo **OAuth client** loại **Web application**. Thêm đường dẫn chuyển hướng đúng như trang **Kết nối** hiển thị.
-6. Dán Client ID và Client Secret vào trang **Kết nối**, bấm **Kết nối kênh**. Google sẽ cảnh báo ứng dụng chưa xác minh, vì đó là ứng dụng của chính bạn. Chọn **Advanced** để đi tiếp và tích đủ các quyền.
-7. Nếu vào bằng địa chỉ IP, trang cuối sẽ không mở được. Hãy chép địa chỉ trên thanh trình duyệt và dán vào ô hiện ra.
+**Người dùng** chỉ cần bấm **Đăng nhập bằng Google** ở trang **Kết nối**, chọn tài khoản và đồng ý đủ các quyền. Tài khoản phải có sẵn kênh, vì API của Google không tạo được kênh mới.
+
+**Người cài YouTool** làm bước này một lần để nút đó hoạt động:
+
+1. Vào console.cloud.google.com, tạo project, bật **YouTube Data API v3**.
+2. Trong **Google Auth Platform**, chọn đối tượng **External**, điền tên ứng dụng và email.
+3. Chuyển trạng thái sang **In production**. Nếu để **Testing**, quyền đăng nhập hết hạn sau 7 ngày và kênh sẽ dừng.
+4. Trong **Clients**, tạo client loại **Desktop app** và tải file JSON. Nếu chạy sau tên miền HTTPS thì chọn loại **Web application** và thêm đường dẫn `https://TÊN-MIỀN/oauth/callback`.
+5. Ở trang **Kết nối**, mở **Thiết lập ứng dụng Google** và chọn file đó. File này không được đưa lên GitHub.
+
+Khi chưa được Google xác minh, người dùng sẽ thấy cảnh báo và phải bấm **Advanced** để đi tiếp, tối đa 100 người. Xác minh cần tên miền, trang chủ, chính sách quyền riêng tư và video minh họa: https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification
+
+Nếu mở trang quản lý bằng địa chỉ IP từ máy khác, Google không tự quay về được. Hãy chép địa chỉ trên thanh trình duyệt và dán vào ô hiện ra.
 
 Muốn có ảnh bìa riêng và video dài hơn 15 phút, hãy xác minh số điện thoại tại youtube.com/verify.
 

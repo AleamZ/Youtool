@@ -31,7 +31,7 @@ DEFAULTS = {
     "fal_model": "fal-ai/kling-video/v3/turbo/standard/text-to-video", "ai_clips_per_video": 2,
     "render_node_url": "", "render_node_token": "",
     # YouTube
-    "google_client_id": "", "google_client_secret": "",
+    "google_client_id": "", "google_client_secret": "", "google_client_type": "web",
     # hạn mức mỗi ngày
     "cap_ai_calls": 60, "cap_ai_usd": 10.0, "cap_voice_chars": 30000, "cap_ai_clips": 4,
     # báo cáo
@@ -84,7 +84,7 @@ _RANGES = {"report_hour": (0, 23), "publish_hour": (0, 23), "videos_per_week": (
            "cap_ai_calls": (0, 5000), "cap_ai_usd": (0, 10000), "cap_voice_chars": (0, 10_000_000), "cap_ai_clips": (0, 500)}
 _CHOICES = {"privacy": ("public", "unlisted", "private"), "ai_effort": ("low", "medium", "high", "xhigh", "max"),
             "ai_provider": ("none", "claude_agent", "codex", "anthropic", "openai", "mcp", "demo"),
-            "claude_auth": ("plan", "key"), "codex_auth": ("plan", "key")}
+            "claude_auth": ("plan", "key"), "codex_auth": ("plan", "key"), "google_client_type": ("web", "desktop")}
 
 
 def validate(key: str, v):

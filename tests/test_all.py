@@ -213,3 +213,24 @@ def test_anthropic_request_shape(world, monkeypatch):
     assert seen["output_config"]["format"]["schema"]["additionalProperties"] is False and seen["fallbacks"] == "default" and "thinking" not in seen
     assert abs(ai.used("ai")["usd"] - 0.014) < 1e-9
     for s in (schemas.Script, schemas.Strategy, schemas.Ideas, schemas.Translation, schemas.ReportText): anthropic.transform_schema(s)
+
+
+def test_google_button(world):
+    """The user only presses one button; the OAuth client is loaded once from Google's file."""
+    good = {"client_id": "x.apps.googleusercontent.com", "client_secret": "s"}
+    with TestClient(main.app, base_url="http://localhost:8090", follow_redirects=False) as c:
+        c.headers["X-YouTool"] = "1"
+        c.post("/api/login", json={"password": "mat-khau-thu-1"})
+        assert c.post("/api/youtube/connect").status_code == 400
+        for bad in ("x", "[]", '{"installed":{}}', json.dumps({"web": {**good, "redirect_uris": ["https://a.b/c"]}})):
+            assert c.post("/api/youtube/client", json={"text": bad}).status_code == 400
+        assert c.post("/api/youtube/client", json={"text": json.dumps({"installed": good})}).status_code == 200
+        r = c.post("/api/youtube/connect").json()
+        assert not r["paste"] and "redirect_uri=http%3A%2F%2Flocalhost%3A8090%2Foauth%2Fcallback" in r["url"]
+        st = r["url"].split("state=")[1].split("&")[0]
+        assert "kenh=loi" in c.get("/oauth/callback?code=A&state=sai").headers["location"]
+        r = c.get(f"/oauth/callback?code=A&state={st}")
+        assert "kenh=ok" in r.headers["location"] and db.one("SELECT title FROM channels")["title"] == "Kênh A"
+        r = c.post("/api/youtube/connect", headers={"host": "192.168.1.5:8080"}).json()
+        assert r["paste"] and "localhost%3A8080" in r["url"]
+        assert c.post("/api/youtube/connect", headers={"host": "localhost.evil.com"}).json()["paste"]

@@ -221,8 +221,19 @@ def files(oid: int, what: str, dl: int = 0):
 
 # ---- kết nối YouTube ------------------------------------------------------
 @web.post("/api/youtube/connect", dependencies=OWNER)
-def yt_connect():
-    return {"url": youtube.auth_url()}
+def yt_connect(req: Request):
+    host = req.headers.get("host", "")
+    return {"url": youtube.auth_url(host), "paste": youtube.needs_paste(host)}
+
+
+class ClientFile(BaseModel):
+    text: str
+
+
+@web.post("/api/youtube/client", dependencies=OWNER)
+def yt_client(b: ClientFile):
+    youtube.load_client(b.text)
+    return {"ok": True}
 
 
 class Paste(BaseModel):
@@ -234,7 +245,9 @@ def yt_finish(b: Paste):
     qs = parse_qs(urlparse(b.url.strip()).query)
     if "code" not in qs:
         raise ValueError("Đường dẫn này không có mã xác nhận của Google")
-    return youtube.finish_login(qs["code"][0], qs.get("state", [""])[0])
+    ch = youtube.finish_login(qs["code"][0], qs.get("state", [""])[0])
+    engine.kick()
+    return ch
 
 
 @web.get("/oauth/callback")
@@ -243,12 +256,13 @@ def yt_callback(req: Request, code: str = "", state: str = "", error: str = ""):
         return RedirectResponse("/")
     try:
         if error or not code:
-            raise ValueError(f"Google báo: {error or 'thiếu mã'}")
+            raise ValueError(f"{'Bạn chưa đồng ý cấp quyền trên màn hình Google' if error == 'access_denied' else 'Google báo: ' + (error or 'thiếu mã')}")
         youtube.finish_login(code, state)
-        return RedirectResponse("/#ketnoi")
+        engine.kick()
+        return RedirectResponse("/?kenh=ok#ketnoi")
     except (ValueError, youtube.YTError) as e:
         db.log(str(e), "error")
-        return RedirectResponse("/#nhatky")
+        return RedirectResponse("/?kenh=loi#ketnoi")
 
 
 class Channel(BaseModel):

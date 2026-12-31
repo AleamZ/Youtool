@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import time
 from pathlib import Path
@@ -32,19 +33,47 @@ class QuotaWait(YTError):
     pass
 
 
-def redirect_uri() -> str:
-    """Google only accepts HTTPS domains or localhost, so an IP address uses the copy-the-link flow."""
+def load_client(text: str) -> None:
+    """Take the JSON file Google gives for an OAuth client. Done once by whoever runs the tool, never by each user."""
+    d = db.loads(text, None)
+    kind = next((k for k in ("installed", "web") if isinstance(d, dict) and isinstance(d.get(k), dict)), None)
+    if not kind or not str(d[kind].get("client_id", "")).endswith(".apps.googleusercontent.com"):
+        raise YTError("Đây không phải file OAuth client của Google. Hãy tải lại file JSON trong mục Clients.")
+    c = d[kind]
+    if kind == "web" and redirect_uri() not in c.get("redirect_uris", []):
+        raise YTError(f"OAuth client loại Web chưa có đường dẫn {redirect_uri()}. Hãy thêm vào, hoặc tạo client loại Desktop app.")
+    config.put("google_client_id", c["client_id"])
+    config.put("google_client_secret", c.get("client_secret", ""))
+    config.put("google_client_type", "desktop" if kind == "installed" else "web")
+    db.log("Đã thiết lập ứng dụng Google")
+
+
+def redirect_uri(host: str = "") -> str:
+    """Google only accepts HTTPS domains or this same computer. From anywhere else the owner copies the final link back."""
     base = os.environ.get("YOUTOOL_PUBLIC_URL", "").rstrip("/")
-    return (base if base.startswith("https://") else "http://localhost:8080") + "/oauth/callback"
+    if base.startswith("https://") and config.get("google_client_type") == "web":
+        return base + "/oauth/callback"
+    if config.get("google_client_type") == "desktop" and is_local(host):  # loại Desktop nhận mọi cổng trên chính máy này
+        return f"http://{host}/oauth/callback"
+    return "http://localhost:8080/oauth/callback"
 
 
-def auth_url() -> str:
-    if not config.get("google_client_id") or not config.get("google_client_secret"):
-        raise YTError("Hãy nhập Google Client ID và Client Secret trước")
-    state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
-    config.put("oauth_pending", {"state": state, "verifier": verifier, "ts": time.time()})
+def is_local(host: str) -> bool:
+    return re.fullmatch(r"(localhost|127\.0\.0\.1)(:\d{1,5})?", host) is not None
+
+
+def needs_paste(host: str) -> bool:
+    """True when Google's last page can't come back to the browser by itself."""
+    return not redirect_uri(host).startswith("https://") and not is_local(host)
+
+
+def auth_url(host: str = "") -> str:
+    if not config.get("google_client_id"):
+        raise YTError("Chưa thiết lập ứng dụng Google. Người cài YouTool cần làm bước này một lần.")
+    state, verifier, back = secrets.token_urlsafe(24), secrets.token_urlsafe(48), redirect_uri(host)
+    config.put("oauth_pending", {"state": state, "verifier": verifier, "ts": time.time(), "redirect": back})
     ch = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    return AUTH + "?" + urlencode({"client_id": config.get("google_client_id"), "redirect_uri": redirect_uri(), "response_type": "code",
+    return AUTH + "?" + urlencode({"client_id": config.get("google_client_id"), "redirect_uri": back, "response_type": "code",
                                    "scope": " ".join(SCOPES), "access_type": "offline", "prompt": "consent select_account", "state": state,
                                    "code_challenge": ch, "code_challenge_method": "S256"})
 
@@ -52,18 +81,18 @@ def auth_url() -> str:
 def finish_login(code: str, state: str) -> dict:
     p = config.get("oauth_pending") or {}
     if not p or not secrets.compare_digest(p["state"], state or "") or time.time() - p["ts"] > 1800:
-        raise YTError("Phiên đăng nhập đã hết hạn, hãy bấm kết nối lại")
+        raise YTError("Phiên đăng nhập đã hết hạn, hãy bấm đăng nhập lại")
     config.put("oauth_pending", None)
     r = httpx.post(TOKEN, timeout=30, data={"client_id": config.get("google_client_id"), "client_secret": config.get("google_client_secret"),
-                                            "code": code, "code_verifier": p["verifier"], "grant_type": "authorization_code", "redirect_uri": redirect_uri()})
+                                            "code": code, "code_verifier": p["verifier"], "grant_type": "authorization_code", "redirect_uri": p["redirect"]})
     d = r.json()
     if r.status_code >= 400 or "refresh_token" not in d:
         raise YTError(f"Google không cấp quyền: {d.get('error_description') or d.get('error') or 'thiếu refresh token'}")
     if "youtube.force-ssl" not in d.get("scope", "") or "youtube.upload" not in d.get("scope", ""):
-        raise YTError("Bạn chưa tích đủ quyền trên màn hình Google. Hãy kết nối lại và tích tất cả các ô.")
+        raise YTError("Bạn chưa tích đủ quyền trên màn hình Google. Hãy đăng nhập lại và tích tất cả các ô.")
     me = _json("GET", "/youtube/v3/channels", d["access_token"], params={"part": "snippet", "mine": "true"})
     if not me.get("items"):
-        raise YTError("Tài khoản này chưa có kênh YouTube. Hãy tạo kênh tại youtube.com/create_channel rồi kết nối lại.")
+        raise YTError("Tài khoản này chưa có kênh YouTube. Hãy tạo kênh tại youtube.com/create_channel rồi đăng nhập lại.")
     it = me["items"][0]
     tok = config.encrypt(d["refresh_token"])
     old = db.one("SELECT id FROM channels WHERE yt_id=?", it["id"])
