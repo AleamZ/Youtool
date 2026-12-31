@@ -38,30 +38,34 @@ class Studio(BaseHTTPRequestHandler):
 
     def do_POST(self):
         import json
-        seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        seen.append({"to": mode.get("active", UC), **json.loads(self.rfile.read(int(self.headers["Content-Length"])))})
         self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
 
     def do_GET(self):
         path, host = self.path.split("?")[0], self.headers["Host"]
         if path == "/login":  # việc chủ kênh làm trong cửa sổ Chrome thường
             self.send_response(302); self.send_header("Set-Cookie", "in=1; Max-Age=99999"); self.send_header("Location", "/"); self.end_headers(); return
-        if not host.startswith("localhost"): body = "Sign in"
+        me = mode.get("active", UC)
+        if path == "/switch": mode["active"] = self.path.split("=")[1]; body = "home"
+        elif path == "/channel_switcher":
+            body = "".join(f"<ytd-account-item-renderer style='display:block' onclick=\"location='/switch?to={u}'\">{t}</ytd-account-item-renderer>" for u, t in mode.get("accounts", []))
+        elif not host.startswith("localhost"): body = "Sign in"
         elif "in=1" not in self.headers.get("Cookie", ""):
             self.send_response(302); self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/signin"); self.end_headers(); return
         elif path == "/":
-            self.send_response(302); self.send_header("Location", f"/channel/{mode.get('uc', UC)}"); self.end_headers(); return
+            self.send_response(302); self.send_header("Location", f"/channel/{me}" if me else "/none"); self.end_headers(); return
         elif mode.get("m") == "verify": body = "<ytcp-auth-confirmation-dialog>Verify it's you</ytcp-auth-confirmation-dialog>"
         elif path.endswith("/videos/upload") and "d=ud" in self.path: body = DIALOG.replace("VID\"", VID + '"').replace("MODE", mode.get("m", ""))
         elif path.endswith("/videos/upload"): body = ROWS.replace("VID", VID)
         elif path.endswith("/videos/short"): body = "empty"
-        else: body = "<div id=entity-name>Kênh Chrome</div><div class=metric-value-big>1.050</div>"
+        else: body = f"<div id=entity-name>{dict(mode.get('accounts', [])).get(me, 'Kênh Chrome')}</div><div class=metric-value-big>1.050</div>"
         b = ("<meta charset=utf-8>" + body).encode()
         self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
 
 srv = ThreadingHTTPServer(("0.0.0.0", 0), Studio)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-os.environ.update(YOUTOOL_STUDIO=f"http://localhost:{srv.server_port}", YOUTOOL_CHROME_HEADLESS="1")
+os.environ.update(YOUTOOL_STUDIO=f"http://localhost:{srv.server_port}", YOUTOOL_YOUTUBE=f"http://localhost:{srv.server_port}", YOUTOOL_CHROME_HEADLESS="1")
 from app import config, db, engine, studio, youtube  # noqa: E402
 
 
@@ -163,6 +167,31 @@ def test_limit_verification_and_wrong_channel(chrome):
     assert any("Đăng nhập Google lại" in t for t in engine.todo())
     mode.clear(); youtube.register(UC, "Kênh Chrome", "chrome:p1")  # đăng nhập lại thì việc chạy tiếp
     assert publish()["status"] == "done" and len(seen) == 1
+
+
+def test_one_account_many_channels(chrome, monkeypatch):
+    monkeypatch.setattr(studio, "STEP", 3)
+    with studio.Browser("p1") as b: b.page.goto(studio.STUDIO + "/login")
+    mode["accounts"] = [("UCa", "Kênh A"), ("", "Chưa có kênh"), ("UCb", "Kênh B"), ("UCc", "Kênh C")]
+    mode["active"] = "UCa"
+    with studio.Browser("p1") as b: got = b.channels()
+    assert [(g["yt_id"], g["title"]) for g in got] == [("UCa", "Kênh A"), ("UCb", "Kênh B"), ("UCc", "Kênh C")]
+    studio.remember("p1", got)
+    assert not db.one("SELECT 1 FROM channels") and "3 kênh" in studio.status["text"]  # chủ kênh tự chọn
+    studio.pick("UCb"); studio.pick("UCa")
+    cid = db.one("SELECT id FROM channels WHERE yt_id='UCb'")["id"]
+    video(cid); mode["active"] = "UCc"  # Chrome đang ở kênh khác
+    assert publish()["status"] == "done" and [x["to"] for x in seen] == ["UCb"]
+    # Tài khoản không còn kênh đó: dừng, không đăng nhầm
+    db.run("DELETE FROM outputs"); db.run("DELETE FROM jobs"); v = video(cid)
+    mode["accounts"] = mode["accounts"][:1]; mode["active"] = "UCa"
+    with pytest.raises(studio.WrongChannel): studio.upload(db.one("SELECT * FROM outputs"), {})
+    assert len(seen) == 1 and db.one("SELECT upload_url u FROM outputs")["u"] is None
+    assert [c["status"] for c in db.q("SELECT status FROM channels ORDER BY yt_id")] == ["ok", "need_login"]
+    studio.signed_out("p1")
+    assert not db.one("SELECT 1 FROM channels WHERE status='ok'")
+    studio.remember("p1", got)  # một lần đăng nhập nối lại cả hai, không tự thêm kênh C
+    assert [c["yt_id"] for c in db.q("SELECT yt_id FROM channels WHERE status='ok' ORDER BY yt_id")] == ["UCa", "UCb"]
 
 
 def test_numbers():

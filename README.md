@@ -39,10 +39,12 @@ Mục **Kết nối**, chọn bộ não **Chạy thử, không cần key**. Thê
 **Cách chính: profile Chrome đã đăng nhập sẵn, không qua API.** Máy chạy YouTool cần có Google Chrome và màn hình.
 
 1. Ở trang **Kết nối**, bấm **Mở Chrome để đăng nhập**. Một cửa sổ Chrome riêng mở ra trên máy đang chạy YouTool.
-2. Đăng nhập Google như bình thường, vào tới trang YouTube Studio của kênh, rồi đóng cửa sổ. YouTool tự nhận kênh.
+2. Đăng nhập Google như bình thường, vào tới trang YouTube Studio của kênh, rồi đóng cửa sổ. Gmail có một kênh thì YouTool tự nhận, có nhiều kênh thì bạn bấm **Giao cho AI** ở kênh muốn dùng.
 3. Bấm **Đăng thử 1 video riêng tư** để kiểm tra trước khi giao cho AI (cần ffmpeg).
 
 - YouTool dùng thư mục profile riêng `data/chrome/`, không dùng profile hằng ngày của bạn: từ bản 136, Chrome không cho điều khiển profile mặc định. Thư mục này chứa phiên đăng nhập, hãy giữ kín.
+- Một Gmail nhiều kênh dùng chung một lần đăng nhập. Trước mỗi lần đăng, YouTool chuyển sang kênh cần đăng và hỏi lại Studio đang ở kênh nào. Sai kênh thì dừng, không đăng.
+- Các kênh chạy chung một chiến dịch: kênh chính đăng bản gốc, mỗi kênh khác đăng bản dịch theo ngôn ngữ của kênh đó. Hai kênh cùng ngôn ngữ chưa có chiến dịch riêng.
 - Tới giờ đăng, cửa sổ Chrome tự mở, điền thông tin và đăng. Đừng bấm vào cửa sổ đó.
 - Google hỏi xác minh hoặc hết phiên thì YouTool dừng và báo bạn tự làm. YouTool không vượt captcha và không che giấu việc tự động.
 - Nếu một lần đăng dừng giữa chừng, video được giữ lại để bạn xem bản nháp trong Studio. YouTool không tự đăng lại để tránh đăng trùng.

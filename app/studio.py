@@ -19,6 +19,7 @@ from . import config, db, youtube
 from .youtube import Held, NeedLogin, QuotaWait, YTError
 
 STUDIO = os.environ.get("YOUTOOL_STUDIO", "https://studio.youtube.com")
+YOUTUBE = os.environ.get("YOUTOOL_YOUTUBE", "https://www.youtube.com")
 HEADLESS = os.environ.get("YOUTOOL_CHROME_HEADLESS") == "1"  # chỉ dùng khi kiểm thử
 PREFIX = "chrome:"  # channels.token = "chrome:<thư mục profile>" với kênh dùng Chrome
 LOCK = threading.Lock()  # mỗi lúc chỉ mở một Chrome
@@ -44,6 +45,7 @@ S = {
     "warning": "ytcp-prechecks-warning-dialog",
     "verify": 'ytcp-auth-confirmation-dialog, iframe[src*="recaptcha"][src*="bframe"]',
     "channel_name": "#entity-name",
+    "account": "ytd-account-item-renderer",
     "row": "ytcp-video-row",
     "next_page": "#navigate-after",
     "subscribers": ".metric-value-big",
@@ -108,19 +110,83 @@ def _after_login(proc, name):
             set_status("checking")
             time.sleep(1)  # Chrome nhả khóa thư mục profile
             with Browser(name) as b:
-                yt_id = b.enter()
-                title = b.text(S["channel_name"]) or yt_id
+                got = b.channels()
         finally:
             LOCK.release()
-        youtube.register(yt_id, title, PREFIX + name)
-        for x in _spare():  # không để lại phiên Google thừa trên máy
-            shutil.rmtree(profile_dir(x), ignore_errors=True)
-        set_status("ok", f"Đã kết nối kênh {title}")
-        from . import engine
-        engine.kick()
+        remember(name, got)
     except Exception as e:
-        set_status("error", str(e) if isinstance(e, YTError) else f"Không mở lại được profile Chrome: {type(e).__name__}: {str(e)[:200]}")
-        db.log(status["text"], "error")
+        _failed(e)
+
+
+def _failed(e):
+    set_status("error", str(e) if isinstance(e, YTError) else f"Không mở lại được profile Chrome: {type(e).__name__}: {str(e)[:200]}")
+    db.log(status["text"], "error")
+
+
+def found() -> list[dict]:
+    """Every channel seen in the signed-in accounts: profile, yt_id, title, label (its text in YouTube's channel list)."""
+    return config.get("chrome_found") or []
+
+
+def remember(name: str, got: list[dict]) -> None:
+    """Keep the list for the owner to choose from. Only an account with a single channel is connected without asking."""
+    have = {c["yt_id"]: c for c in db.q("SELECT yt_id,token,status FROM channels")}
+    lost = [c["title"] for c in db.q("SELECT title,yt_id FROM channels WHERE token=?", PREFIX + name) if c["yt_id"] not in {g["yt_id"] for g in got}]
+    first = not any(c["token"] == PREFIX + name for c in have.values())
+    linked = []
+    for g in got:
+        old = have.get(g["yt_id"])
+        if (old and (old["token"] == PREFIX + name or old["status"] != "ok")) or (not old and first and len(got) == 1):
+            youtube.register(g["yt_id"], g["title"], PREFIX + name)
+            linked.append(g["title"])
+    for x in _spare():  # không để lại phiên Google thừa trên máy
+        if x != name:
+            shutil.rmtree(profile_dir(x), ignore_errors=True)
+    config.put("chrome_found", [f for f in found() if f["profile"] != name and profile_dir(f["profile"]).exists()] + [{**g, "profile": name} for g in got])
+    if lost:
+        set_status("error", f"Tài khoản vừa đăng nhập không có kênh {', '.join(lost)}. Hãy đăng nhập đúng Gmail của kênh đó.")
+    elif len(got) == 1:
+        set_status("ok", f"Đã kết nối kênh {got[0]['title']}" if linked else f"Tìm thấy kênh {got[0]['title']}")
+    else:
+        set_status("ok", f"Tìm thấy {len(got)} kênh trong tài khoản này. Chọn kênh bạn muốn giao cho AI.")
+    from . import engine
+    engine.kick()
+
+
+def pick(yt_id: str) -> None:
+    f = next((f for f in found() if f["yt_id"] == yt_id), None)
+    if not f:
+        raise YTError("Không còn thấy kênh này. Hãy tìm lại kênh.")
+    youtube.register(yt_id, f["title"], PREFIX + f["profile"])
+
+
+def rescan(cid: int) -> None:
+    """Look again for channels, for example after the owner created a new one."""
+    name = profile_of(cid)
+    if not name:
+        raise YTError("Kênh này không dùng profile Chrome")
+    if status["state"] in ("open", "checking", "trying") or not LOCK.acquire(blocking=False):
+        raise YTError("Chrome của YouTool đang bận. Hãy thử lại sau ít phút.")
+    set_status("checking")
+
+    def go():
+        try:
+            try:
+                with Browser(name) as b:
+                    got = b.channels()
+            except NeedLogin:
+                signed_out(name)
+                raise
+            finally:
+                LOCK.release()
+            remember(name, got)
+        except Exception as e:
+            _failed(e)
+    threading.Thread(target=go, daemon=True).start()
+
+
+def signed_out(name: str) -> None:
+    db.run("UPDATE channels SET status='need_login' WHERE token=?", PREFIX + name)  # cả tài khoản mất phiên, không riêng một kênh
 
 
 def _spare() -> list[str]:
@@ -195,21 +261,72 @@ class Browser:
         raise NeedLogin("Profile Chrome chưa đăng nhập YouTube hoặc chưa chọn kênh. Hãy bấm đăng nhập, vào tới trang YouTube Studio của kênh rồi mới đóng cửa sổ.")
 
 
+    def switcher(self) -> list[str]:
+        """YouTube's own list of the account's channels, one text per channel."""
+        self.page.goto(YOUTUBE + "/channel_switcher", wait_until="domcontentloaded", timeout=60_000)
+        items = self.page.locator(S["account"]).filter(visible=True)
+        try:
+            items.first.wait_for(timeout=STEP * 500)
+        except Exception:
+            self.guard()
+            return []
+        self.page.wait_for_timeout(1000)
+        return [" ".join(t.split()) for t in items.all_inner_texts()]
+
+    def switch(self, n: int) -> str:
+        """Pick one entry, then ask Studio which channel is really active. '' when that entry has no channel."""
+        self.page.locator(S["account"]).filter(visible=True).nth(n).click(timeout=10_000)
+        self.page.wait_for_timeout(3000 if not HEADLESS else 300)
+        try:
+            return self.enter()
+        except NeedLogin:
+            self.guard()
+            return ""
+
+    def channels(self) -> list[dict]:
+        here = self.enter()
+        out = {here: {"yt_id": here, "title": self.text(S["channel_name"]) or here, "label": ""}}
+        for n in range(min(len(self.switcher()), 50)):
+            labels = self.switcher()
+            if n < len(labels) and (yt_id := self.switch(n)):
+                out[yt_id] = {"yt_id": yt_id, "title": self.text(S["channel_name"]) or yt_id, "label": labels[n]}
+        return list(out.values())
+
+    def be(self, yt_id: str, title: str) -> None:
+        """Make this channel the active one. Studio's start page decides, because an address alone proves nothing."""
+        if self.enter() == yt_id:
+            return
+        label = next((f["label"] for f in found() if f["yt_id"] == yt_id), "")
+        labels = self.switcher()
+        for n in sorted(range(len(labels)), key=lambda n: labels[n] != label and title not in labels[n]):
+            if len(self.switcher()) > n and self.switch(n) == yt_id:
+                return
+        raise WrongChannel(f"Không chuyển được Chrome sang đúng kênh {title}, nên YouTool chưa đăng gì. Hãy đăng nhập lại đúng tài khoản của kênh.")
+
+
+class WrongChannel(NeedLogin):
+    pass
+
+
 @contextmanager
 def use(cid: int, path: str = ""):
     """The channel's own browser, already on the right channel."""
-    ch = db.one("SELECT * FROM channels WHERE id=?", cid)
-    if not ch or not profile_of(cid):
+    ch, name = db.one("SELECT * FROM channels WHERE id=?", cid), profile_of(cid)
+    if not ch or not name:
         raise NeedLogin("Kênh không còn được kết nối")
     if not LOCK.acquire(blocking=False):
         raise QuotaWait("Chrome của YouTool đang được dùng", wait=600)
     try:
-        with Browser(profile_of(cid)) as b:
+        with Browser(name) as b:
+            b.be(ch["yt_id"], ch["title"])
             if b.enter(f"/channel/{ch['yt_id']}{path}") != ch["yt_id"]:
-                raise NeedLogin(f"Profile Chrome đang mở kênh khác, không phải {ch['title']}. Hãy đăng nhập lại đúng kênh.")
+                raise WrongChannel(f"Studio mở kênh khác, không phải {ch['title']}, nên YouTool chưa đăng gì.")
             yield b
-    except NeedLogin:
+    except WrongChannel:
         db.update("channels", cid, status="need_login")
+        raise
+    except NeedLogin:
+        signed_out(name)
         raise
     finally:
         LOCK.release()
@@ -222,7 +339,7 @@ def post(cid: int, path: str, title: str, description: str, tags: list[str], pri
     if not Path(path).is_file():
         raise YTError("File video không còn trên máy")
     with use(cid, "/videos/upload?d=ud") as b:
-        p = b.page
+        p, want = b.page, db.one("SELECT yt_id FROM channels WHERE id=?", cid)["yt_id"]
         box = p.locator(S["dialog"])
         try:
             p.locator(S["file"]).first.wait_for(state="attached", timeout=STEP * 1000)
@@ -323,6 +440,8 @@ def post(cid: int, path: str, title: str, description: str, tags: list[str], pri
                 if time.time() > end or (not now and time.time() - since > STEP):
                     raise YTError("Không biết video đã tải lên xong chưa")
                 p.wait_for_timeout(1000)
+            if f"/channel/{want}" not in p.url:
+                raise YTError("Chrome không còn ở đúng kênh")
             see(S["done"]).click(timeout=STEP * 1000)
             warned = p.locator(S["warning"]).filter(visible=True)
 
@@ -454,5 +573,6 @@ def forget(name: str) -> None:
         raise YTError("Chrome của YouTool đang bận. Hãy thử lại sau ít phút.")
     try:
         shutil.rmtree(profile_dir(name), ignore_errors=True)
+        config.put("chrome_found", [f for f in found() if f["profile"] != name])
     finally:
         LOCK.release()

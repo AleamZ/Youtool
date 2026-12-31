@@ -113,7 +113,7 @@ def state():
     for v in vids:
         v["outputs"] = [o for o in outs if o["video_id"] == v["id"]]
     return {"paused": config.get("paused"), "todo": engine.todo(), "goals": engine.goals(), "campaign": engine.campaign(), "videos": vids,
-            "chrome": studio.status, "channels": db.q("SELECT id,title,yt_id,language,is_main,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id"),
+            "chrome": studio.status, "found": [{k: f[k] for k in ("yt_id", "title", "label")} for f in studio.found()], "channels": db.q("SELECT id,title,yt_id,language,is_main,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id"),
             "stats": db.q("SELECT day,SUM(views) views,SUM(subscribers) subscribers FROM stats WHERE scope='channel' GROUP BY day ORDER BY day"),
             "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),
             "events": db.q("SELECT ts,level,text FROM events ORDER BY id DESC LIMIT 80"), "reports": db.q("SELECT day,body FROM reports ORDER BY day DESC LIMIT 30"),
@@ -232,6 +232,23 @@ def yt_chrome(b: Chrome):
     return {"ok": True}
 
 
+class Pick(BaseModel):
+    yt_id: str
+
+
+@web.post("/api/youtube/chrome/pick", dependencies=OWNER)
+def yt_pick(b: Pick):
+    studio.pick(b.yt_id)
+    engine.kick()
+    return {"ok": True}
+
+
+@web.post("/api/channels/{cid}/scan", dependencies=OWNER)
+def yt_scan(cid: int):
+    studio.rescan(cid)
+    return {"ok": True}
+
+
 @web.post("/api/channels/{cid}/try", dependencies=OWNER)
 def yt_try(cid: int):
     studio.try_post(cid)
@@ -308,8 +325,9 @@ def channel_remove(cid: int):
         raise HTTPException(404)
     profile = studio.profile_of(cid)
     try:  # trả lại quyền cho Google, rồi xóa số liệu đã lấy từ kênh này
-        if profile:
-            studio.forget(profile)
+        if profile:  # kênh khác cùng Gmail còn dùng thì giữ phiên đăng nhập
+            if db.one("SELECT COUNT(*) n FROM channels WHERE token=?", ch["token"])["n"] == 1:
+                studio.forget(profile)
         else:
             httpx.post("https://oauth2.googleapis.com/revoke", data={"token": config.decrypt(ch["token"])}, timeout=15)
     except (httpx.HTTPError, RuntimeError):
