@@ -52,9 +52,9 @@ Muốn có ảnh bìa riêng và video dài hơn 15 phút, hãy xác minh số �
 |---|---|---|
 | Claude Agent | Gói Claude hoặc Claude API key | Claude Agent SDK, tìm được nguồn trên web |
 | Codex | Gói ChatGPT hoặc OpenAI API key | Chạy Codex không giao diện, tìm được nguồn trên web |
-| Claude API trực tiếp | Claude API key | Gọi thẳng API |
-| API key dịch vụ khác | API key | Mọi dịch vụ có giao diện kiểu OpenAI. Nhớ đổi tên model. Không tự tìm nguồn trên web |
-| AI bên ngoài qua MCP | Không cần | Claude Code, Codex, Cursor hoặc AI khác tự viết và điều khiển |
+| Claude API | Claude API key | Gọi thẳng API |
+| OpenAI API | API key | OpenAI hoặc mọi dịch vụ có giao diện kiểu OpenAI. Nhớ đổi tên model. Không tự tìm nguồn trên web |
+| MCP | Không cần | Claude Code, Codex, Cursor hoặc AI khác tự viết và điều khiển |
 
 Claude Agent và Codex được cài sẵn cùng `requirements.txt`. Dùng API key thì dán vào trang **Kết nối**. Dùng gói thì đăng nhập một lần trên máy chạy YouTool:
 
