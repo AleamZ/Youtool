@@ -1,0 +1,458 @@
+"""Posting through YouTube Studio with a Chrome profile the owner signed in to, instead of the API.
+
+The owner signs in by hand in an ordinary Chrome window that uses a folder of its own. Playwright then opens the same
+folder. Nothing here types a password, answers a captcha or hides the automation: when Google asks for anything, the
+work stops and the owner is told. All selectors live in S, so a change in Studio is fixed in one place.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import urlparse
+
+from . import config, db, youtube
+from .youtube import Held, NeedLogin, QuotaWait, YTError
+
+STUDIO = os.environ.get("YOUTOOL_STUDIO", "https://studio.youtube.com")
+HEADLESS = os.environ.get("YOUTOOL_CHROME_HEADLESS") == "1"  # chỉ dùng khi kiểm thử
+PREFIX = "chrome:"  # channels.token = "chrome:<thư mục profile>" với kênh dùng Chrome
+LOCK = threading.Lock()  # mỗi lúc chỉ mở một Chrome
+status = {"state": "", "text": ""}  # "", open, checking, trying, ok, error
+SETTLE, OFFSITE, STEP = 45, 10, 60  # giây
+
+S = {
+    "dialog": "ytcp-uploads-dialog",
+    "file": "ytcp-uploads-dialog input[type=file]",
+    "title": "#title-textarea #textbox",
+    "description": "#description-textarea #textbox",
+    "thumb": "input#file-loader",
+    "not_kids": 'tp-yt-paper-radio-button[name="VIDEO_MADE_FOR_KIDS_NOT_MFK"]',
+    "more": "#toggle-button",
+    "altered": 'tp-yt-paper-radio-button[name="VIDEO_HAS_ALTERED_CONTENT_%s"]',
+    "tags": "#tags-container #text-input",
+    "next": "#next-button",
+    "privacy": 'tp-yt-paper-radio-button[name="%s"]',
+    "link": 'a[href*="youtu.be/"], a[href*="/shorts/"], a[href*="watch?v="]',
+    "progress": ".progress-label, ytcp-video-upload-progress",
+    "error": ".error-short, .error-area .error-message",
+    "done": "#done-button",
+    "warning": "ytcp-prechecks-warning-dialog",
+    "verify": 'ytcp-auth-confirmation-dialog, iframe[src*="recaptcha"][src*="bframe"]',
+    "channel_name": "#entity-name",
+    "row": "ytcp-video-row",
+    "next_page": "#navigate-after",
+    "subscribers": ".metric-value-big",
+}
+ID = re.compile(r"(?:youtu\.be/|/shorts/|[?&]v=|/video/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
+
+
+# ---- Chrome và profile ----------------------------------------------------
+def find_chrome() -> str:
+    env = os.environ
+    tries = [env.get("YOUTOOL_CHROME", "")]
+    tries += [str(Path(env[k], "Google/Chrome/Application/chrome.exe")) for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA") if env.get(k)]
+    tries += ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+    tries += [shutil.which(x) or "" for x in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")]
+    for p in tries:
+        if p and Path(p).is_file():
+            return p
+    raise YTError("Không tìm thấy Google Chrome trên máy đang chạy YouTool. Hãy cài Chrome rồi thử lại.")
+
+
+def profile_dir(name: str) -> Path:
+    return db.DATA / "chrome" / name
+
+
+def profile_of(cid: int) -> str:
+    """The profile folder's name, or '' for a channel connected over the API."""
+    ch = db.one("SELECT token FROM channels WHERE id=?", cid)
+    return ch["token"][len(PREFIX):] if ch and ch["token"].startswith(PREFIX) else ""
+
+
+def set_status(state: str, text: str = ""):
+    status.update(state=state, text=text)
+
+
+def open_login(cid: int | None = None) -> None:
+    """Open ordinary Chrome for the owner. Closing that window is the signal that the sign-in is finished."""
+    if status["state"] in ("open", "checking", "trying"):
+        raise YTError("Cửa sổ Chrome của YouTool đang mở. Hãy làm xong ở đó trước.")
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise YTError("Máy đang chạy YouTool không có màn hình nên không mở được Chrome để bạn đăng nhập. Hãy chạy YouTool trên máy có màn hình.")
+    exe = find_chrome()
+    name = (profile_of(cid) if cid else "") or next(iter(_spare()), f"kenh-{int(time.time())}")  # lần trước chưa xong thì làm tiếp
+    if not LOCK.acquire(blocking=False):
+        raise YTError("YouTool đang dùng Chrome để đăng video. Hãy thử lại sau ít phút.")
+    try:
+        d = profile_dir(name)
+        d.mkdir(parents=True, exist_ok=True)
+        # Hai cờ cuối khớp với cách Playwright đọc cookie trên Linux và macOS
+        proc = subprocess.Popen([exe, f"--user-data-dir={d}", "--no-first-run", "--no-default-browser-check", "--disable-background-mode",
+                                 "--password-store=basic", "--use-mock-keychain", STUDIO])
+        set_status("open")
+        threading.Thread(target=_after_login, args=(proc, name), daemon=True).start()
+    except BaseException:
+        LOCK.release()
+        raise
+
+
+def _after_login(proc, name):
+    try:
+        try:
+            proc.wait()
+            set_status("checking")
+            time.sleep(1)  # Chrome nhả khóa thư mục profile
+            with Browser(name) as b:
+                yt_id = b.enter()
+                title = b.text(S["channel_name"]) or yt_id
+        finally:
+            LOCK.release()
+        youtube.register(yt_id, title, PREFIX + name)
+        for x in _spare():  # không để lại phiên Google thừa trên máy
+            shutil.rmtree(profile_dir(x), ignore_errors=True)
+        set_status("ok", f"Đã kết nối kênh {title}")
+        from . import engine
+        engine.kick()
+    except Exception as e:
+        set_status("error", str(e) if isinstance(e, YTError) else f"Không mở lại được profile Chrome: {type(e).__name__}: {str(e)[:200]}")
+        db.log(status["text"], "error")
+
+
+def _spare() -> list[str]:
+    """Profile folders no channel uses: a sign-in that was not finished, or one replaced by a newer folder."""
+    used = {c["token"][len(PREFIX):] for c in db.q("SELECT token FROM channels WHERE token LIKE ?", PREFIX + "%")}
+    root = db.DATA / "chrome"
+    return sorted(d.name for d in root.iterdir() if d.is_dir() and d.name not in used) if root.exists() else []
+
+
+class Browser:
+    """One Chrome window on one profile, driven by Playwright. The caller holds LOCK."""
+
+    def __init__(self, name: str):
+        self.name, self.pw, self.ctx = name, None, None
+
+    def __enter__(self):
+        from playwright.sync_api import sync_playwright
+        self.pw = sync_playwright().start()
+        try:
+            root = hasattr(os, "geteuid") and os.geteuid() == 0
+            self.ctx = self.pw.chromium.launch_persistent_context(str(profile_dir(self.name)), executable_path=find_chrome(), headless=HEADLESS,
+                                                                  chromium_sandbox=not root, viewport={"width": 1360, "height": 900})
+            self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        try:
+            if self.ctx:
+                self.ctx.close()
+        finally:
+            self.pw.stop()
+
+    def snap(self) -> str:
+        p = db.DATA / "chrome-loi.png"
+        try:
+            self.page.screenshot(path=str(p))
+            return f" Ảnh màn hình lúc đó: {p}"
+        except Exception:
+            return ""
+
+    def text(self, sel: str) -> str:
+        loc = self.page.locator(sel).first
+        try:
+            return loc.inner_text(timeout=3000).strip() if loc.count() else ""
+        except Exception:
+            return ""
+
+    def guard(self):
+        """Google wants the owner in person: stop, never work around it."""
+        if self.page.locator(S["verify"]).filter(visible=True).count():
+            raise NeedLogin("Google yêu cầu xác minh lại. Hãy bấm Đăng nhập lại và tự làm bước đó trong Chrome.")
+
+    def enter(self, path: str = "") -> str:
+        """Open Studio and return the channel id in its address, or say that the owner has to sign in."""
+        self.page.goto(STUDIO + path, wait_until="domcontentloaded", timeout=60_000)
+        end, off = time.time() + STEP, None
+        while time.time() < end:
+            self.guard()
+            u = urlparse(self.page.url)
+            if u.netloc == urlparse(STUDIO).netloc:
+                off = None
+                if m := re.match(r"/channel/(UC[\w-]+)", u.path):
+                    return m[1]
+            else:
+                off = off or time.time()  # đi ngang trang đăng nhập rồi quay lại là bình thường
+                if time.time() - off > OFFSITE:
+                    break
+            self.page.wait_for_timeout(500)
+        raise NeedLogin("Profile Chrome chưa đăng nhập YouTube hoặc chưa chọn kênh. Hãy bấm đăng nhập, vào tới trang YouTube Studio của kênh rồi mới đóng cửa sổ.")
+
+
+@contextmanager
+def use(cid: int, path: str = ""):
+    """The channel's own browser, already on the right channel."""
+    ch = db.one("SELECT * FROM channels WHERE id=?", cid)
+    if not ch or not profile_of(cid):
+        raise NeedLogin("Kênh không còn được kết nối")
+    if not LOCK.acquire(blocking=False):
+        raise QuotaWait("Chrome của YouTool đang được dùng", wait=600)
+    try:
+        with Browser(profile_of(cid)) as b:
+            if b.enter(f"/channel/{ch['yt_id']}{path}") != ch["yt_id"]:
+                raise NeedLogin(f"Profile Chrome đang mở kênh khác, không phải {ch['title']}. Hãy đăng nhập lại đúng kênh.")
+            yield b
+    except NeedLogin:
+        db.update("channels", cid, status="need_login")
+        raise
+    finally:
+        LOCK.release()
+
+
+# ---- đăng video -----------------------------------------------------------
+def post(cid: int, path: str, title: str, description: str, tags: list[str], privacy: str, thumb: str | None = None, altered=False, progress=lambda vid: None) -> tuple[str, list[str]]:
+    """Fill in Studio's upload dialog. `progress('')` is called just before the file is handed over and `progress(id)` when
+    the video id is known. From the first call on, any failure is Held: trying again could post twice."""
+    if not Path(path).is_file():
+        raise YTError("File video không còn trên máy")
+    with use(cid, "/videos/upload?d=ud") as b:
+        p = b.page
+        box = p.locator(S["dialog"])
+        try:
+            p.locator(S["file"]).first.wait_for(state="attached", timeout=STEP * 1000)
+        except Exception:
+            b.guard()
+            raise YTError("Không thấy ô chọn file trong YouTube Studio." + b.snap()) from None
+        progress("")
+        vid = ""
+
+        def note():
+            nonlocal vid
+            if not vid:
+                for a in box.locator(S["link"]).all():
+                    if m := ID.search(a.get_attribute("href") or ""):
+                        vid = m[1]
+                        progress(vid)
+                        break
+            return vid
+
+        def refused():
+            b.guard()
+            for e in box.locator(S["error"]).filter(visible=True).all():
+                if t := e.inner_text().strip():
+                    limit = re.search(r"limit|giới hạn", t, re.I)
+                    raise (QuotaWait if limit else YTError)(f"YouTube Studio báo: {t[:200]}")
+
+        def until(ok, seconds, what):
+            end = time.time() + seconds
+            while time.time() < end:
+                refused()
+                if ok():
+                    return
+                p.wait_for_timeout(500)
+            raise YTError(f"YouTube Studio không phản hồi ở bước {what}")
+
+        def see(sel):
+            return box.locator(sel).filter(visible=True).first
+
+        def choose(sel, what):
+            r = see(sel)
+            r.click(timeout=STEP * 1000)
+            until(lambda: r.get_attribute("aria-checked") == "true", 10, what)
+
+        def optional(what, fn):
+            try:
+                fn()
+            except YTError:
+                raise
+            except Exception:
+                missing.append(what)
+
+        missing: list[str] = []
+        try:
+            p.locator(S["file"]).first.set_input_files(path)
+            until(lambda: see(S["title"]).count(), 180, "nhận file")
+            note()
+            title = youtube._clean(title, 100)
+            see(S["title"]).fill(title)
+            about = youtube._desc(description)
+            see(S["description"]).fill(about)
+            lines = lambda t: [" ".join(x.split()) for x in t.splitlines() if x.strip()]
+            until(lambda: lines(see(S["description"]).inner_text()) == lines(about), 10, "điền mô tả")
+            until(lambda: see(S["title"]).inner_text().strip() == title, 10, "điền tiêu đề")
+            if thumb:
+                optional("ảnh bìa", lambda: box.locator(S["thumb"]).first.set_input_files(thumb, timeout=5000))
+            choose(S["not_kids"], "không dành cho trẻ em")
+
+            def details():
+                if not see(S["tags"]).count():
+                    see(S["more"]).click(timeout=5000)
+                    see(S["tags"]).wait_for(timeout=5000)
+                if tags:
+                    see(S["tags"]).fill(",".join(youtube._tags(tags)) + ",")
+            optional("thẻ", details)
+            if altered:  # khai báo bắt buộc: không khai được thì không đăng
+                choose(S["altered"] % "YES", "khai báo nội dung AI")
+            elif see(S["altered"] % "NO").count():
+                choose(S["altered"] % "NO", "khai báo nội dung AI")
+            for _ in range(6):
+                note()
+                if see(S["privacy"] % privacy.upper()).count():
+                    break
+                see(S["next"]).click(timeout=STEP * 1000)
+                p.wait_for_timeout(1500)
+            choose(S["privacy"] % privacy.upper(), "chọn chế độ hiển thị")
+            until(note, 180, "tạo đường dẫn video")
+
+            # Tải lên còn ghi %. Hết % và dòng chữ đứng yên một lúc nghĩa là đã tải và kiểm tra xong.
+            last, since, end = None, time.time(), time.time() + 3 * 3600
+            while True:
+                refused()
+                loc = box.locator(S["progress"]).filter(visible=True)
+                now = loc.first.inner_text().strip() if loc.count() else ""
+                if now != last:
+                    last, since = now, time.time()
+                if now and not re.search(r"\d\s?%", now) and time.time() - since >= SETTLE:
+                    break
+                if time.time() > end or (not now and time.time() - since > STEP):
+                    raise YTError("Không biết video đã tải lên xong chưa")
+                p.wait_for_timeout(1000)
+            see(S["done"]).click(timeout=STEP * 1000)
+            warned = p.locator(S["warning"]).filter(visible=True)
+
+            def closed():
+                if warned.count():
+                    raise YTError("YouTube cảnh báo trước khi đăng, cần bạn xem")
+                return not see(S["next"]).count() and not see(S["done"]).count()
+            until(closed, 120, "bấm đăng")
+            return vid, missing
+        except Exception as e:
+            try:
+                note()
+            except Exception:
+                pass
+            if isinstance(e, NeedLogin):
+                raise
+            if isinstance(e, QuotaWait) and not vid:  # chưa có video nào được tạo, thử lại an toàn
+                progress(None)
+                raise
+            why = str(e) if isinstance(e, YTError) else f"YouTube Studio khác với những gì YouTool biết ({type(e).__name__}: {str(e).splitlines()[0][:150]})"
+            raise Held(f"{why}. {_draft(vid)}{b.snap()}") from e
+
+
+def _draft(vid: str) -> str:
+    where = f"{STUDIO}/video/{vid}/edit" if vid else f"{STUDIO} (mục Nội dung)"
+    return f"Video có thể đang là bản nháp tại {where}. Hãy xem ở đó: đăng nốt rồi bấm 'Tôi đã đăng xong', hoặc xóa bản nháp rồi bấm 'Đăng lại'."
+
+
+def upload(out: dict, script: dict) -> dict:
+    """Same result shape as youtube.upload. outputs.upload_url keeps 'studio:<id>' while the outcome is unknown."""
+    if url := out["upload_url"]:
+        if not url.startswith("studio:"):  # dở dang từ lúc kênh còn dùng API
+            url = "studio:"
+            db.update("outputs", out["id"], upload_url=url)
+        raise Held("Lần đăng trước dừng giữa chừng. " + _draft(url[7:]))
+
+    def progress(vid):
+        db.update("outputs", out["id"], upload_url=None if vid is None else f"studio:{vid}")
+    privacy = config.get("privacy")
+    vid, missing = post(out["channel_id"], out["video_path"], out["title"], out["description"], db.loads(out["tags"], []), privacy,
+                        out["thumb_path"], bool(script.get("realistic_ai")), progress)
+    if missing:
+        db.log(f"Studio không cho điền: {', '.join(missing)}", "warn")
+    return {"id": vid, "status": {"privacyStatus": privacy}}
+
+
+def try_post(cid: int) -> None:
+    """Post one short private clip, so the owner sees the whole path work before trusting it."""
+    if status["state"] in ("open", "checking", "trying"):
+        raise YTError("Chrome của YouTool đang bận")
+    if not profile_of(cid):
+        raise YTError("Kênh này không dùng profile Chrome")
+    if not shutil.which("ffmpeg"):
+        raise YTError("Máy chưa có ffmpeg nên chưa tạo được video thử")
+    set_status("trying")
+
+    def go():
+        try:
+            f = db.DATA / "video-thu.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:d=5", "-f", "lavfi", "-i", "sine=f=300:d=5",
+                            "-pix_fmt", "yuv420p", "-shortest", str(f)], check=True, timeout=120)
+            vid, missing = post(cid, str(f), "YouTool đăng thử", "Video thử ở chế độ riêng tư. Bạn có thể xóa.", ["youtool"], "private")
+            set_status("ok", f"Đăng thử thành công ở chế độ riêng tư: https://youtu.be/{vid}" + (f". Không điền được: {', '.join(missing)}" if missing else ""))
+            db.log(status["text"])
+        except Exception as e:
+            set_status("error", str(e)[:600])
+            db.log(f"Đăng thử không được: {status['text']}", "error")
+    threading.Thread(target=go, daemon=True).start()
+
+
+# ---- số liệu --------------------------------------------------------------
+def number(s: str) -> int | None:
+    """'1,234' and '1.234' are whole numbers; anything shortened such as '1.2K' is not exact, so it is left out."""
+    s = re.sub(r"[\s\u00a0\u202f]", "", s)
+    return int(re.sub(r"\D", "", s)) if re.fullmatch(r"\d{1,3}([.,]\d{3})*|\d+", s) else None
+
+
+def count(cell: str) -> int | None:
+    """The first line that is a count: the likes cell also has '98.5%' and '12 likes'."""
+    for line in cell.splitlines():
+        if m := re.fullmatch(r"([\d.,\s]*\d)(\s+[^\d%]{2,})?", line.strip()):
+            return number(m[1])
+    return None
+
+
+def stats(cid: int) -> tuple[dict, dict[str, dict]]:
+    """Subscribers from the dashboard, and views, likes and comments from the content list, as the owner sees them."""
+    with use(cid) as b:
+        p = b.page
+        try:
+            p.locator(S["subscribers"]).first.wait_for(timeout=20_000)
+        except Exception:
+            pass
+        subs, vids, listed = number(b.text(S["subscribers"])), {}, False
+        root = p.url.split("?")[0].split("/channel/")[0] + re.search(r"/channel/UC[\w-]+", p.url)[0]
+        for tab in ("upload", "short"):
+            p.goto(f"{root}/videos/{tab}", wait_until="domcontentloaded", timeout=60_000)
+            try:
+                p.locator(S["row"]).first.wait_for(timeout=15_000)
+            except Exception:
+                b.guard()
+                continue  # tab trống
+            listed = True
+            for _ in range(20):
+                first = p.locator(S["row"]).first.inner_text()
+                for r in p.locator(S["row"]).all():
+                    hrefs = r.locator("a[href]").evaluate_all("a=>a.map(x=>x.getAttribute('href')).join(' ')")
+                    if m := ID.search(hrefs):
+                        cell = lambda n: count(next(iter(r.locator(f".tablecell-{n}").all_inner_texts()), ""))
+                        vids[m[1]] = {"views": cell("views"), "likes": cell("likes"), "comments": cell("comments")}
+                nxt = p.locator(S["next_page"]).filter(visible=True).first
+                if not nxt.count() or nxt.get_attribute("aria-disabled") == "true" or nxt.is_disabled():
+                    break
+                nxt.click()
+                for _ in range(20):
+                    p.wait_for_timeout(500)
+                    if p.locator(S["row"]).count() and p.locator(S["row"]).first.inner_text() != first:
+                        break
+                else:
+                    break
+        seen = [v["views"] for v in vids.values() if v["views"] is not None]
+        if subs is None and not seen:
+            raise YTError("Không đọc được số liệu trong YouTube Studio." + b.snap())
+        return {"views": sum(seen) if seen else (None if listed else 0), "subscribers": subs}, vids
+
+
+def forget(name: str) -> None:
+    if not LOCK.acquire(blocking=False):
+        raise YTError("Chrome của YouTool đang bận. Hãy thử lại sau ít phút.")
+    try:
+        shutil.rmtree(profile_dir(name), ignore_errors=True)
+    finally:
+        LOCK.release()

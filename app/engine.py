@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 
-from . import ai, config, db, media, voice, youtube
+from . import ai, config, db, media, studio, voice, youtube
 from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
 
 LIVE = "('planned','needs_script','needs_translation','scripted','ready')"  # video còn trên đường tới kênh
@@ -89,7 +89,9 @@ def set_strategy(s: Strategy, demo=False) -> int:
 def job_channel_info(cid):
     ch, c = db.one("SELECT * FROM channels WHERE is_main=1"), db.one("SELECT strategy FROM campaigns WHERE id=?", cid)
     st = db.loads(c["strategy"], {}) if c else {}
-    if ch and st and not st.get("demo"):
+    if ch and st and not st.get("demo") and studio.profile_of(ch["id"]):
+        db.log(f"Mô tả kênh AI gợi ý, bạn có thể dán vào YouTube Studio > Tùy chỉnh: {st['channel_description']}")
+    elif ch and st and not st.get("demo"):
         youtube.set_channel_info(ch["id"], st["channel_description"], st["channel_keywords"], ch["language"])
 
 
@@ -272,14 +274,17 @@ def job_publish(oid):
     d = db.loads(v["script"])
     if not o["youtube_id"]:
         loc = {k: t for k, t in d["tr"].items() if not db.one("SELECT 1 FROM outputs WHERE video_id=? AND language=? AND kind='channel'", v["id"], k)} if o["kind"] == "main" else {}
-        r = youtube.upload(o, v, d["main"], loc)
+        chrome = studio.profile_of(o["channel_id"])
+        r = studio.upload(o, d["main"]) if chrome else youtube.upload(o, v, d["main"], loc)
         got = r.get("status", {}).get("privacyStatus")
-        db.update("outputs", oid, youtube_id=r["id"], privacy=got, status="published", published=time.time(), upload_url=None)
+        db.update("outputs", oid, youtube_id=r["id"], privacy=got, status="published", published=time.time(), upload_url=None, extras_done=int(bool(chrome)))
         if o["kind"] == "main":
             db.update("videos", v["id"], status="published")
         db.log(f"Đã đăng ({o['language']}): {o['title']} https://youtu.be/{r['id']}")
         if got and got != config.get("privacy"):
             db.log(f"YouTube đặt video ở chế độ '{got}' thay vì '{config.get('privacy')}'. Hãy kiểm tra trong YouTube Studio.", "warn")
+        if chrome:  # ảnh bìa đã đặt lúc đăng; phụ đề đã in sẵn trên hình
+            return
         o = db.one("SELECT * FROM outputs WHERE id=?", oid)
     subs = [o] + (db.q("SELECT * FROM outputs WHERE video_id=? AND kind='dub'", v["id"]) if o["kind"] == "main" else [])
     steps = [("ảnh bìa", lambda: youtube.set_thumbnail(o["channel_id"], o["youtube_id"], o["thumb_path"]))]
@@ -302,15 +307,17 @@ def job_stats(_):
     day = config.today()
     for ch in db.q("SELECT * FROM channels WHERE status='ok'"):
         try:
-            s = youtube.channel_stats(ch["id"])
+            chrome = studio.profile_of(ch["id"])
+            s, got = studio.stats(ch["id"]) if chrome else (youtube.channel_stats(ch["id"]), None)
             db.run("INSERT OR REPLACE INTO stats(day,scope,ref,views,subscribers) VALUES(?,?,?,?,?)", day, "channel", ch["yt_id"], s["views"], s["subscribers"])
             outs = db.q("SELECT id,youtube_id FROM outputs WHERE channel_id=? AND youtube_id IS NOT NULL", ch["id"])
-            got = youtube.video_stats(ch["id"], [o["youtube_id"] for o in outs])
+            got = got if chrome else youtube.video_stats(ch["id"], [o["youtube_id"] for o in outs])
             for o in outs:
                 if g := got.get(o["youtube_id"]):
                     db.run("INSERT OR REPLACE INTO stats(day,scope,ref,views,likes,comments) VALUES(?,?,?,?,?,?)", day, "video", o["youtube_id"], g["views"], g["likes"], g["comments"])
-                    db.update("outputs", o["id"], privacy=g["privacy"])
-                else:
+                    if not chrome:
+                        db.update("outputs", o["id"], privacy=g["privacy"])
+                elif not chrome:
                     db.update("outputs", o["id"], privacy="deleted")
         except youtube.YTError as e:
             db.log(f"Chưa lấy được số liệu kênh {ch['title']}: {e}", "warn")
@@ -340,7 +347,7 @@ def todo() -> list[str]:
             t.append(f"Duyệt {n} video chờ đăng")
     n = db.one("SELECT COUNT(DISTINCT o.video_id) n FROM outputs o JOIN videos v ON v.id=o.video_id WHERE o.kind='dub' AND o.audio_path IS NOT NULL AND v.status='published' AND o.status='ready'")["n"]
     if n:
-        t.append(f"Thêm file lồng tiếng cho {n} video trong YouTube Studio (API của YouTube chưa hỗ trợ bước này)")
+        t.append(f"Thêm file lồng tiếng cho {n} video trong YouTube Studio (YouTool chưa tự làm được bước này)")
     return t
 
 
@@ -350,13 +357,15 @@ def facts() -> dict:
 
     def total(day):
         return db.one("SELECT SUM(views) views, SUM(subscribers) subscribers FROM stats WHERE scope='channel' AND day=?", day)
+    def up(k):
+        return now[k] - prev[k] if now.get(k) is not None and prev.get(k) is not None else None
     now = total(days[0]) if days else {}
     prev = total(days[1]) if len(days) > 1 else {}
     return {
         "da_dang_24h": db.q("SELECT title,language,youtube_id,privacy FROM outputs WHERE published>?", since),
         "tong_luot_xem": now.get("views"), "tong_dang_ky": now.get("subscribers"),
-        "luot_xem_tang": now["views"] - prev["views"] if prev.get("views") is not None else None,
-        "dang_ky_tang": now["subscribers"] - prev["subscribers"] if prev.get("subscribers") is not None else None,
+        "luot_xem_tang": up("views"),
+        "dang_ky_tang": up("subscribers"),
         "muc_tieu": [{k: g[k] for k in ("text", "metric", "target", "current", "deadline")} for g in goals()],
         "video_gan_day": performance(8),
         "sap_dang": [{"title": v["title"], "luc": datetime.fromtimestamp(v["publish_at"], config.tz()).strftime("%d/%m %H:%M")} for v in
@@ -371,7 +380,7 @@ def plain_report(f) -> str:
     L = [f"**Đã đăng trong 24 giờ:** {len(f['da_dang_24h'])}"] + [f"- {x['title']} ({x['language']}) https://youtu.be/{x['youtube_id']}" for x in f["da_dang_24h"]]
     if f["tong_luot_xem"] is not None:
         up = lambda n: "" if n is None else f" ({n:+})"
-        L.append(f"**Lượt xem:** {f['tong_luot_xem']}{up(f['luot_xem_tang'])}. **Đăng ký:** {f['tong_dang_ky']}{up(f['dang_ky_tang'])}")
+        L.append(f"**Lượt xem:** {f['tong_luot_xem']}{up(f['luot_xem_tang'])}. **Đăng ký:** {'chưa đọc được' if f['tong_dang_ky'] is None else f['tong_dang_ky']}{up(f['dang_ky_tang'])}")
     L += [f"**Mục tiêu:** {g['text']}" + (f": {g['current'] or 0:g}/{g['target']:g}" if g["target"] else "") for g in f["muc_tieu"]]
     if f["sap_dang"]:
         L += ["**Sắp đăng:**"] + [f"- {x['luc']}: {x['title']}" for x in f["sap_dang"]]
@@ -433,11 +442,23 @@ def resume_video(vid) -> str:
         raise ValueError("Video này không ở trạng thái chờ duyệt")
     outs = db.q("SELECT id FROM outputs WHERE video_id=?", vid)
     db.run("DELETE FROM jobs WHERE status='failed' AND ((kind IN('script','render') AND ref=?) OR (kind='publish' AND ref IN(SELECT id FROM outputs WHERE video_id=?)))", vid, vid)
+    db.run("UPDATE outputs SET upload_url=NULL WHERE video_id=? AND youtube_id IS NULL AND upload_url LIKE 'studio:%'", vid)  # chủ kênh đã xem bản nháp
     status = "ready" if outs else "scripted" if v["script"] else "planned"
     db.update("videos", vid, status=status, approved=1, error="")
     if status != "ready":
         db.enqueue("render" if status == "scripted" else "script", vid)
     return status
+
+
+def posted_by_hand(vid):
+    """The owner finished a half-done post in Studio."""
+    o = db.one("SELECT * FROM outputs WHERE video_id=? AND youtube_id IS NULL AND upload_url LIKE 'studio:%' ORDER BY kind='main' DESC", vid)
+    if not o or len(o["upload_url"]) != 18:
+        raise ValueError("Không rõ mã video. Hãy xóa bản nháp trong Studio rồi bấm Đăng lại.")
+    db.update("outputs", o["id"], youtube_id=o["upload_url"][7:], upload_url=None, status="published", privacy=config.get("privacy"), published=time.time(), extras_done=1)
+    if o["kind"] == "main":
+        db.update("videos", vid, status="published", error="")
+    db.log(f"Chủ kênh đã đăng nốt: {o['title']}")
 
 
 def cancel_video(vid):
@@ -531,8 +552,12 @@ def execute(j):
         requeue(j, t.timestamp(), str(e))
         db.log(f"{e}. Việc '{j['kind']}' sẽ chạy tiếp ngày mai.", "warn")
     except youtube.QuotaWait as e:
-        requeue(j, now() + 3 * 3600, str(e))
-        db.log(f"{e}. Thử lại sau 3 giờ.", "warn")
+        requeue(j, now() + e.wait, str(e))
+        db.log(f"{e}. Thử lại sau {f'{e.wait // 3600} giờ' if e.wait >= 3600 else f'{e.wait // 60} phút'}.", "warn")
+    except youtube.Held as e:
+        db.run("UPDATE jobs SET status='failed', error=?, updated=? WHERE id=?", str(e)[:500], now(), j["id"])
+        db.run("UPDATE videos SET status='held', error=? WHERE status='ready' AND id=(SELECT video_id FROM outputs WHERE id=? AND kind='main')", str(e)[:1000], j["ref"])
+        db.log(str(e), "error")
     except youtube.NeedLogin as e:
         db.run("UPDATE jobs SET status='failed', error=?, updated=? WHERE id=?", str(e), now(), j["id"])
         db.log(str(e), "error")

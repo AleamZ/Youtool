@@ -1,0 +1,170 @@
+"""Posting through a Chrome profile, against a small stand-in for YouTube Studio. The real Studio can differ."""
+import os, threading, time
+from types import SimpleNamespace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from playwright.sync_api import sync_playwright
+
+from conftest import Fake  # noqa: F401  (đặt biến môi trường trước khi nạp app)
+
+VID, UC = "abcdefghij1", "UCchrome"
+mode, seen = {}, []
+
+DIALOG = """<ytcp-uploads-dialog style="display:block"><input type=file onchange="go()"><div class="error-short"></div>
+<div id=form hidden><div id=title-textarea><div id=textbox contenteditable>file</div></div><div id=description-textarea><div id=textbox contenteditable style="white-space:pre-wrap"></div></div>
+<input type=file id=file-loader>
+<tp-yt-paper-radio-button name=VIDEO_MADE_FOR_KIDS_NOT_MFK aria-checked=false onclick=pick(this)>No</tp-yt-paper-radio-button>
+<button id=toggle-button onclick="adv.hidden=false">More</button><div id=adv hidden>
+<tp-yt-paper-radio-button name=VIDEO_HAS_ALTERED_CONTENT_YES aria-checked=false onclick=pick(this)>Yes</tp-yt-paper-radio-button>
+<tp-yt-paper-radio-button name=VIDEO_HAS_ALTERED_CONTENT_NO aria-checked=false onclick=pick(this)>No</tp-yt-paper-radio-button>
+<div id=tags-container><input id=text-input></div></div>
+<a id=lk>link</a></div>
+<div id=vis hidden><tp-yt-paper-radio-button name=PUBLIC aria-checked=false onclick=pick(this)>Public</tp-yt-paper-radio-button><tp-yt-paper-radio-button name=PRIVATE aria-checked=false onclick=pick(this)>Private</tp-yt-paper-radio-button></div>
+<span class=progress-label></span><button id=next-button onclick=next()>Next</button><button id=done-button hidden onclick=done()>Done</button></ytcp-uploads-dialog>
+<script>const $=s=>document.querySelector(s),mode="MODE",form=$('#form'),adv=$('#adv');let step=0,picked=[],txt;
+function pick(e){e.setAttribute('aria-checked','true');picked.push(e.getAttribute('name'))}
+function go(){if(mode=='limit'){$('.error-short').textContent='Daily upload limit reached';return}
+ form.hidden=false;$('#lk').href="https://youtu.be/VID";let n=0;const t=setInterval(()=>{n+=50;$('.progress-label').textContent=n<=100?'Uploading '+n+'% ...':'Checks complete';if(n>100)clearInterval(t)},300)}
+function next(){txt??=[...document.querySelectorAll('#textbox')].map(x=>x.innerText);if(++step==3){form.hidden=true;$('#vis').hidden=false;$('#next-button').hidden=true;$('#done-button').hidden=mode=='stuck'}}
+async function done(){if(mode=='warn'){document.body.insertAdjacentHTML('beforeend','<ytcp-prechecks-warning-dialog>We are still checking</ytcp-prechecks-warning-dialog>');return}
+ await fetch('/posted',{method:'POST',body:JSON.stringify({title:txt[0],desc:txt[1],tags:$('#text-input').value,picked,thumb:$('#file-loader').files.length,file:$('input[type=file]').files[0].size})});
+ $('ytcp-uploads-dialog').style.display='none'}</script>"""
+ROWS = """<ytcp-video-row style="display:block"><a href="/video/VID/edit">x</a><div class=tablecell-views>1,234</div><div class=tablecell-comments>5</div><div class=tablecell-likes><div>98.5%</div><div>12 likes</div></div></ytcp-video-row>"""
+
+
+class Studio(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def do_POST(self):
+        import json
+        seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+
+    def do_GET(self):
+        path, host = self.path.split("?")[0], self.headers["Host"]
+        if path == "/login":  # việc chủ kênh làm trong cửa sổ Chrome thường
+            self.send_response(302); self.send_header("Set-Cookie", "in=1; Max-Age=99999"); self.send_header("Location", "/"); self.end_headers(); return
+        if not host.startswith("localhost"): body = "Sign in"
+        elif "in=1" not in self.headers.get("Cookie", ""):
+            self.send_response(302); self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/signin"); self.end_headers(); return
+        elif path == "/":
+            self.send_response(302); self.send_header("Location", f"/channel/{mode.get('uc', UC)}"); self.end_headers(); return
+        elif mode.get("m") == "verify": body = "<ytcp-auth-confirmation-dialog>Verify it's you</ytcp-auth-confirmation-dialog>"
+        elif path.endswith("/videos/upload") and "d=ud" in self.path: body = DIALOG.replace("VID\"", VID + '"').replace("MODE", mode.get("m", ""))
+        elif path.endswith("/videos/upload"): body = ROWS.replace("VID", VID)
+        elif path.endswith("/videos/short"): body = "empty"
+        else: body = "<div id=entity-name>Kênh Chrome</div><div class=metric-value-big>1.050</div>"
+        b = ("<meta charset=utf-8>" + body).encode()
+        self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+
+srv = ThreadingHTTPServer(("0.0.0.0", 0), Studio)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+os.environ.update(YOUTOOL_STUDIO=f"http://localhost:{srv.server_port}", YOUTOOL_CHROME_HEADLESS="1")
+from app import config, db, engine, studio, youtube  # noqa: E402
+
+
+@pytest.fixture
+def chrome(world, monkeypatch):
+    with sync_playwright() as p:
+        exe = p.chromium.executable_path
+    monkeypatch.setenv("YOUTOOL_CHROME", exe if os.path.exists(exe) else "/opt/pw-browsers/chromium")
+    monkeypatch.setattr(studio, "SETTLE", 1)
+    monkeypatch.setattr(studio, "OFFSITE", 2)
+    monkeypatch.setattr(studio, "STEP", 8)
+    mode.clear(); seen.clear(); studio.set_status("")
+    studio.profile_dir("p1").mkdir(parents=True)
+
+
+def sign_in():
+    """The owner's part: a normal browser on the same folder."""
+    with studio.Browser("p1") as b:
+        b.page.goto(studio.STUDIO + "/login")
+    return youtube.register(UC, "Kênh Chrome", "chrome:p1")["id"]
+
+
+def video(cid, **script):
+    f = db.DATA / "v.mp4"; f.write_bytes(b"x" * 1000)
+    t = db.DATA / "t.jpg"; t.write_bytes(b"y")
+    v = db.insert("videos", title="A", status="ready", script='{"main":{%s},"tr":{}}' % ('"realistic_ai":true' if script else ""), publish_at=time.time() - 1)
+    db.run("INSERT INTO outputs(video_id,language,kind,channel_id,status,title,description,tags,video_path,thumb_path) VALUES(?,?,?,?,?,?,?,?,?,?)",
+           v, "vi", "main", cid, "ready", "Tiêu đề <hay>", "Dòng 1\nDòng 2", '["một","hai"]', str(f), str(t))
+    return v
+
+
+def publish():
+    engine.tick()
+    j = db.one("SELECT * FROM jobs WHERE kind='publish' ORDER BY id DESC")
+    if j and j["status"] == "queued": engine.execute(j)
+    return db.one("SELECT * FROM jobs WHERE kind='publish' ORDER BY id DESC")
+
+
+def test_sign_in_window_connects_the_channel(chrome, monkeypatch):
+    class Window:  # cửa sổ mà chủ kênh đăng nhập rồi đóng lại
+        def wait(self):
+            with studio.Browser(self.name) as b:
+                if not mode.get("skip"): b.page.goto(studio.STUDIO + "/login")
+    def popen(cmd, **k):
+        assert not any("remote-debugging" in x or "automation" in x.lower() for x in cmd)
+        w = Window(); w.name = cmd[1].rsplit("/", 1)[1]; return w
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(studio, "subprocess", SimpleNamespace(Popen=popen))
+    def run(cid=None):
+        studio.open_login(cid)
+        with pytest.raises(youtube.YTError): studio.open_login()
+        for _ in range(300):
+            if studio.status["state"] in ("ok", "error"): return studio.status["state"]
+            time.sleep(.1)
+    mode["skip"] = 1
+    assert run() == "error" and "chưa đăng nhập" in studio.status["text"] and not db.one("SELECT 1 FROM channels")
+    mode.clear()
+    assert run() == "ok", studio.status
+    ch = db.one("SELECT * FROM channels")
+    assert (ch["yt_id"], ch["title"], ch["token"], ch["is_main"]) == (UC, "Kênh Chrome", "chrome:p1", 1) and not studio.LOCK.locked()
+
+
+def test_post_and_stats(chrome):
+    cid = sign_in(); vid = video(cid, realistic=True)
+    assert publish()["status"] == "done"
+    o = db.one("SELECT * FROM outputs")
+    assert (o["youtube_id"], o["privacy"], o["upload_url"], o["extras_done"]) == (VID, "public", None, 1)
+    assert db.one("SELECT status FROM videos WHERE id=?", vid)["status"] == "published"
+    assert len(seen) == 1 and seen[0]["title"] == "Tiêu đề ‹hay›" and seen[0]["desc"] == "Dòng 1\nDòng 2"
+    assert seen[0]["picked"] == ["VIDEO_MADE_FOR_KIDS_NOT_MFK", "VIDEO_HAS_ALTERED_CONTENT_YES", "PUBLIC"]
+    assert seen[0]["thumb"] == 1 and seen[0]["file"] == 1000 and seen[0]["tags"].startswith("một,hai")
+    engine.job_stats(None)
+    assert db.one("SELECT views,subscribers FROM stats WHERE scope='channel'") == {"views": 1234, "subscribers": 1050}
+    assert db.one("SELECT views,likes,comments FROM stats WHERE scope='video'") == {"views": 1234, "likes": 12, "comments": 5}
+    engine.plain_report(engine.facts())
+
+
+@pytest.mark.parametrize("m", ["stuck", "warn"])
+def test_unclear_outcome_never_posts_twice(chrome, m, monkeypatch):
+    cid = sign_in(); vid = video(cid); mode["m"] = m
+    j = publish()
+    v = db.one("SELECT * FROM videos WHERE id=?", vid)
+    assert j["status"] == "failed" and v["status"] == "held" and VID in v["error"] and not seen
+    assert db.one("SELECT upload_url u FROM outputs")["u"] == "studio:" + VID
+    with pytest.raises(youtube.Held): studio.upload(db.one("SELECT * FROM outputs"), {})
+    if m == "warn":
+        engine.posted_by_hand(vid)
+        assert db.one("SELECT youtube_id y FROM outputs")["y"] == VID and db.one("SELECT status s FROM videos")["s"] == "published"
+    else:
+        mode.clear(); engine.resume_video(vid)
+        assert publish()["status"] == "done" and len(seen) == 1
+
+
+def test_limit_verification_and_wrong_channel(chrome):
+    cid = sign_in(); video(cid); mode["m"] = "limit"
+    assert publish()["status"] == "queued" and db.one("SELECT upload_url u FROM outputs")["u"] is None
+    db.run("DELETE FROM jobs"); mode["m"] = "verify"
+    assert publish()["status"] == "failed" and db.one("SELECT status s FROM channels")["s"] == "need_login"
+    assert any("Đăng nhập Google lại" in t for t in engine.todo())
+    mode.clear(); youtube.register(UC, "Kênh Chrome", "chrome:p1")  # đăng nhập lại thì việc chạy tiếp
+    assert publish()["status"] == "done" and len(seen) == 1
+
+
+def test_numbers():
+    assert [studio.count(x) for x in ("98.5%\n1,012 likes", "1.2K", "1,2 N lượt", "–", "7")] == [1012, None, None, None, 7]
+    assert [studio.number(x) for x in ("1,234", "1.234.567", "0", "1.2K", "–", "12.5")] == [1234, 1234567, 0, None, None, None]

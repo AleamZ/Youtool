@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import ai, config, db, engine, mcp_server, voice, youtube
+from . import ai, config, db, engine, mcp_server, studio, voice, youtube
 
 STATIC = Path(__file__).with_name("static")
 mcp_app = None
@@ -108,12 +108,12 @@ def password(b: Password):
 @web.get("/api/state", dependencies=OWNER)
 def state():
     vids = db.q("SELECT id,title,angle,format,status,error,publish_at,demo,approved FROM videos WHERE status!='cancelled' ORDER BY COALESCE(publish_at,created) DESC LIMIT 100")
-    outs = db.q("""SELECT o.id,o.video_id,o.language,o.kind,o.status,o.title,o.youtube_id,o.privacy,o.duration,o.audio_path IS NOT NULL audio,o.video_path IS NOT NULL video,
+    outs = db.q("""SELECT o.id,o.video_id,o.language,o.kind,o.status,o.title,o.upload_url LIKE 'studio:%' draft,o.youtube_id,o.privacy,o.duration,o.audio_path IS NOT NULL audio,o.video_path IS NOT NULL video,
         o.srt_path IS NOT NULL srt, o.thumb_path IS NOT NULL thumb,(SELECT views FROM stats WHERE scope='video' AND ref=o.youtube_id ORDER BY day DESC LIMIT 1) views FROM outputs o ORDER BY o.kind='dub',o.kind='channel',o.id""")
     for v in vids:
         v["outputs"] = [o for o in outs if o["video_id"] == v["id"]]
     return {"paused": config.get("paused"), "todo": engine.todo(), "goals": engine.goals(), "campaign": engine.campaign(), "videos": vids,
-            "channels": db.q("SELECT id,title,yt_id,language,is_main,status FROM channels ORDER BY is_main DESC,id"),
+            "chrome": studio.status, "channels": db.q("SELECT id,title,yt_id,language,is_main,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id"),
             "stats": db.q("SELECT day,SUM(views) views,SUM(subscribers) subscribers FROM stats WHERE scope='channel' GROUP BY day ORDER BY day"),
             "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),
             "events": db.q("SELECT ts,level,text FROM events ORDER BY id DESC LIMIT 80"), "reports": db.q("SELECT day,body FROM reports ORDER BY day DESC LIMIT 30"),
@@ -174,6 +174,8 @@ def video_action(vid: int, action: str):
         engine.resume_video(vid)
     elif action == "cancel":
         engine.cancel_video(vid)
+    elif action == "posted":
+        engine.posted_by_hand(vid)
     elif action == "dubbed":
         db.run("UPDATE outputs SET status='done' WHERE video_id=? AND kind='dub'", vid)
     else:
@@ -220,6 +222,22 @@ def files(oid: int, what: str, dl: int = 0):
 
 
 # ---- kết nối YouTube ------------------------------------------------------
+class Chrome(BaseModel):
+    channel: int | None = None
+
+
+@web.post("/api/youtube/chrome", dependencies=OWNER)
+def yt_chrome(b: Chrome):
+    studio.open_login(b.channel)
+    return {"ok": True}
+
+
+@web.post("/api/channels/{cid}/try", dependencies=OWNER)
+def yt_try(cid: int):
+    studio.try_post(cid)
+    return {"ok": True}
+
+
 @web.post("/api/youtube/connect", dependencies=OWNER)
 def yt_connect(req: Request):
     host = req.headers.get("host", "")
@@ -288,8 +306,12 @@ def channel_remove(cid: int):
     ch = db.one("SELECT * FROM channels WHERE id=?", cid)
     if not ch:
         raise HTTPException(404)
+    profile = studio.profile_of(cid)
     try:  # trả lại quyền cho Google, rồi xóa số liệu đã lấy từ kênh này
-        httpx.post("https://oauth2.googleapis.com/revoke", data={"token": config.decrypt(ch["token"])}, timeout=15)
+        if profile:
+            studio.forget(profile)
+        else:
+            httpx.post("https://oauth2.googleapis.com/revoke", data={"token": config.decrypt(ch["token"])}, timeout=15)
     except (httpx.HTTPError, RuntimeError):
         db.log("Chưa báo được cho Google thu hồi quyền. Hãy gỡ quyền tại myaccount.google.com/permissions", "warn")
     db.run("DELETE FROM stats WHERE ref=? OR ref IN(SELECT youtube_id FROM outputs WHERE channel_id=?)", ch["yt_id"], cid)

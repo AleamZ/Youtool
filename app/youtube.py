@@ -30,7 +30,13 @@ class NeedLogin(YTError):
 
 
 class QuotaWait(YTError):
-    pass
+    def __init__(self, msg, status=0, reason="", wait=3 * 3600):
+        super().__init__(msg, status, reason)
+        self.wait = wait
+
+
+class Held(YTError):
+    """The outcome of a post is unknown: only the owner can decide, never a retry."""
 
 
 def load_client(text: str) -> None:
@@ -94,11 +100,16 @@ def finish_login(code: str, state: str) -> dict:
     if not me.get("items"):
         raise YTError("Tài khoản này chưa có kênh YouTube. Hãy tạo kênh tại youtube.com/create_channel rồi đăng nhập lại.")
     it = me["items"][0]
-    tok = config.encrypt(d["refresh_token"])
-    old = db.one("SELECT id FROM channels WHERE yt_id=?", it["id"])
+    return register(it["id"], it["snippet"]["title"], config.encrypt(d["refresh_token"]))
+
+
+def register(yt_id: str, title: str, tok: str) -> dict:
+    """Save a connected channel, new or signed in again."""
+    old = db.one("SELECT id FROM channels WHERE yt_id=?", yt_id)
     if old:
-        db.update("channels", old["id"], token=tok, status="ok", title=it["snippet"]["title"])
         cid = old["id"]
+        db.update("channels", cid, token=tok, status="ok", title=title)
+        _cache.pop(cid, None)
         # đăng nhập lại thì các việc bị dừng vì mất quyền được chạy tiếp
         db.run("UPDATE jobs SET status='queued', run_at=?, attempts=0 WHERE kind='publish' AND status='failed' AND ref IN(SELECT id FROM outputs WHERE channel_id=?)",
                time.time(), cid)
@@ -106,8 +117,8 @@ def finish_login(code: str, state: str) -> dict:
         first = not db.one("SELECT 1 FROM channels")
         used = {c["language"] for c in db.q("SELECT language FROM channels")}
         lang = next((x for x in config.get("languages") if x not in used), "") if not first else config.get("languages")[0]
-        cid = db.insert("channels", yt_id=it["id"], title=it["snippet"]["title"], token=tok, language=lang, is_main=int(first))
-    db.log(f"Đã kết nối kênh {it['snippet']['title']}")
+        cid = db.insert("channels", yt_id=yt_id, title=title, token=tok, language=lang, is_main=int(first))
+    db.log(f"Đã kết nối kênh {title}")
     return db.one("SELECT id,title,language,is_main FROM channels WHERE id=?", cid)
 
 
@@ -180,6 +191,8 @@ def _tags(tags) -> list[str]:
 
 def upload(out: dict, video: dict, script: dict, localizations: dict) -> dict:
     """Upload one file. The session address is saved first, so a crash resumes instead of posting twice."""
+    if (out["upload_url"] or "").startswith("studio:"):
+        raise Held("Lần đăng trước qua Chrome dừng giữa chừng. Hãy kiểm tra bản nháp trong YouTube Studio.")
     token, path = access(out["channel_id"]), Path(out["video_path"])
     size = path.stat().st_size
     url, start = out["upload_url"], 0

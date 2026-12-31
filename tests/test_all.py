@@ -156,6 +156,7 @@ def test_web_security(world):
         assert c.post("/mcp", json={}).status_code == 401
         for _ in range(12): r = c.post("/api/login", json={"password": "sai"})
         assert r.status_code == 429
+        main.fails.clear()  # không khóa đăng nhập của các bài thử sau
 
 
 def test_mcp_runs_a_channel(world, brain):

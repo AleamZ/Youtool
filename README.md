@@ -36,6 +36,23 @@ Mục **Kết nối**, chọn bộ não **Chạy thử, không cần key**. Thê
 
 ### 1. YouTube
 
+**Cách chính: profile Chrome đã đăng nhập sẵn, không qua API.** Máy chạy YouTool cần có Google Chrome và màn hình.
+
+1. Ở trang **Kết nối**, bấm **Mở Chrome để đăng nhập**. Một cửa sổ Chrome riêng mở ra trên máy đang chạy YouTool.
+2. Đăng nhập Google như bình thường, vào tới trang YouTube Studio của kênh, rồi đóng cửa sổ. YouTool tự nhận kênh.
+3. Bấm **Đăng thử 1 video riêng tư** để kiểm tra trước khi giao cho AI (cần ffmpeg).
+
+- YouTool dùng thư mục profile riêng `data/chrome/`, không dùng profile hằng ngày của bạn: từ bản 136, Chrome không cho điều khiển profile mặc định. Thư mục này chứa phiên đăng nhập, hãy giữ kín.
+- Tới giờ đăng, cửa sổ Chrome tự mở, điền thông tin và đăng. Đừng bấm vào cửa sổ đó.
+- Google hỏi xác minh hoặc hết phiên thì YouTool dừng và báo bạn tự làm. YouTool không vượt captcha và không che giấu việc tự động.
+- Nếu một lần đăng dừng giữa chừng, video được giữ lại để bạn xem bản nháp trong Studio. YouTool không tự đăng lại để tránh đăng trùng.
+- Số liệu lấy từ trang YouTube Studio. Lượt xem kênh là tổng của các video đọc được. Phụ đề rời và tiêu đề đã dịch chưa được đưa lên theo cách này.
+- Docker và máy chủ không màn hình chưa dùng được cách này.
+- **Rủi ro:** điều khoản YouTube không cho truy cập tự động khi chưa được YouTube đồng ý bằng văn bản. Kênh có thể bị hạn chế. Bạn tự quyết định.
+- YouTube đổi giao diện Studio thì sửa bảng `S` ở đầu `app/studio.py`.
+
+**Cách khác: API chính thức.**
+
 **Người dùng** chỉ cần bấm **Đăng nhập bằng Google** ở trang **Kết nối**, chọn tài khoản và đồng ý đủ các quyền. Tài khoản phải có sẵn kênh, vì API của Google không tạo được kênh mới.
 
 **Người cài YouTool** làm bước này một lần để nút đó hoạt động:
