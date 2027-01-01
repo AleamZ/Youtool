@@ -853,6 +853,9 @@ def step(f) -> bool:
     if _choose(f):
         return True
     smart = _brain() and room(f["project_id"])
+    known = db.one("SELECT 1 FROM files WHERE project_id=? AND kind='model' AND role='character'", f["project_id"])
+    if not known and _casting(f["project_id"]) and _models(f):  # chưa có nhân vật thì chưa làm phim được, nên tìm trước cả tài liệu
+        return True
     if smart and _docs(f) or _casting(f["project_id"]) and _models(f):
         return True
     return smart and _media(f) or _models(f)

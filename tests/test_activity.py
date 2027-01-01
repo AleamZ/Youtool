@@ -41,3 +41,17 @@ def test_retry_a_step_from_the_card(world, web):
     j = db.insert("jobs", kind="project_step", ref=s, status="failed", run_at=0, error="Hỏng", updated=time.time())
     x = activity.public()["projects"][p]["stuck"][0]; assert x["job"] == j and x["auto"]
     activity.retry(j); assert db.one("SELECT status s FROM steps WHERE id=?", s)["s"] == "running"
+
+
+def test_says_what_a_project_waits_for(world, monkeypatch):
+    from app import acting
+    config.put("ai_provider", "openai"); db.run("DELETE FROM jobs"); p = project.create("A", "x")
+    h = lambda: activity.public()["projects"][p]["hold"]
+    assert h() is None
+    db.insert("videos", project_id=p, channel_id=None, title="V", angle="", format="short", status="planned", publish_at=time.time() + 9 * 86400)
+    assert "'V'" in h()["text"] and h()["at"] > time.time() + 5 * 86400
+    monkeypatch.setattr(acting, "style", lambda p: "story_wait"); monkeypatch.setattr(acting, "can_act", lambda: True)
+    assert "nối thư mục" in h()["text"]
+    f = db.insert("folders", project_id=p, path="/x"); [db.run("INSERT INTO files(project_id,folder_id,rel,kind,state,size,mtime,created) VALUES(?,?,?,'model',?,1,1,1)", p, f, r, s) for r, s in (("a.fbx", "seen"), ("b.fbx", "done"))]
+    assert "1/2" in h()["text"] and h()["at"] is None
+    config.put("cap_ai_calls", 0); assert "hết lượt" in h()["text"] and h()["at"] > time.time()

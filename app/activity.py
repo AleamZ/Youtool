@@ -1,6 +1,7 @@
 """What the AI is doing right now, project by project, what waits and what needs the owner. Also how a running job is asked to stop."""
 import threading
 import time
+from datetime import datetime, timedelta
 
 from . import db
 
@@ -123,6 +124,35 @@ def _again(j) -> float | None:
     return j["updated"] + AGAIN if j["kind"] in PLANNED else None
 
 
+def _tomorrow() -> float:
+    from . import config
+    return (datetime.now(config.tz()) + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def hold(p) -> dict | None:
+    """Why an active project stands still, and when it goes on by itself."""
+    from . import acting, ai, config, local
+    if config.get("ai_provider") in ("none", "mcp", "demo"):
+        return None
+    u = ai.used("ai")
+    full = u["n"] >= config.get("cap_ai_calls") or u["usd"] >= config.get("cap_ai_usd")
+    if acting.style(p) == "story_wait":
+        if not acting.can_act():
+            return {"text": "Phim 3D cần Unity và Blender trên máy này", "at": None}
+        n = db.one("SELECT COUNT(*) n, SUM(state='done') d FROM files WHERE project_id=? AND kind='model' AND state NOT IN('skip','error')", p["id"])
+        if not n["n"]:
+            return {"text": "Chưa có mô hình 3D nào để làm nhân vật, hãy nối thư mục game ở mục Tư liệu", "at": None}
+        if local.room(p["id"]) and not full:
+            return {"text": f"Đang tìm nhân vật cho phim, đã xem {n['d'] or 0}/{n['n']} mô hình", "at": None}
+        return {"text": f"Chờ AI nhận ra nhân vật, đã xem {n['d'] or 0}/{n['n']} mô hình. Hôm nay đã hết lượt AI cho việc này", "at": _tomorrow()}
+    if full:
+        return {"text": "Hôm nay đã hết hạn mức AI", "at": _tomorrow()}
+    v = db.one("SELECT title,publish_at FROM videos WHERE project_id=? AND status='planned' AND demo=0 ORDER BY publish_at LIMIT 1", p["id"])
+    if v and v["publish_at"] and v["publish_at"] - 72 * 3600 > time.time():
+        return {"text": f"Video kế tiếp '{v['title']}' được viết trước giờ đăng 3 ngày", "at": v["publish_at"] - 72 * 3600}
+    return None
+
+
 def public() -> dict:
     """{"now": [...], "projects": {id: {"now", "next", "waiting", "stuck", "you"}}}; project 0 is the channel's own work."""
     from . import cast, config
@@ -157,6 +187,8 @@ def public() -> dict:
         for v in db.q("SELECT id,title,project_id FROM videos WHERE status='ready' AND approved=0 AND demo=0"):
             if (pid := v["project_id"] or 0) in out:
                 out[pid]["you"].append({"text": f"Duyệt video: {v['title']}", "video": v["id"]})
+    for p in db.q("SELECT * FROM projects WHERE status='active'"):
+        out[p["id"]]["hold"] = None if out[p["id"]]["now"] else hold(p)
     return {"now": [x for p in out.values() for x in p["now"]], "projects": out}
 
 
