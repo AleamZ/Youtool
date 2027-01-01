@@ -874,7 +874,8 @@ def resume_video(vid) -> str:
     db.run("DELETE FROM jobs WHERE status='failed' AND ((kind IN('script','render') AND ref=?) OR (kind='publish' AND ref IN(SELECT id FROM outputs WHERE video_id=?)))", vid, vid)
     db.run("UPDATE outputs SET upload_url=NULL WHERE video_id=? AND youtube_id IS NULL AND upload_url LIKE 'studio:%'", vid)  # chủ kênh đã xem bản nháp
     status = "ready" if outs else "scripted" if v["script"] else "planned"
-    db.update("videos", vid, status=status, approved=1, error="", tries=0)
+    seen = bool(outs) and v["status"] != "failed"  # bấm Thử lại khi chưa có phim để xem thì không phải là duyệt đăng
+    db.update("videos", vid, status=status, approved=1 if seen else v["approved"], error="", tries=0)
     if status != "ready":
         db.enqueue("render" if status == "scripted" else "script", vid)
     return status

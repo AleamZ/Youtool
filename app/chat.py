@@ -208,7 +208,7 @@ def perform(a: dict, ch, where="0") -> str:
         return f"Video #{n} đổi giờ đăng thành {a['value'].replace('T', ' ')}"
     if do == "video_approve":
         engine.resume_video(n)
-        return f"Đã duyệt video #{n}"
+        return f"Đã duyệt video #{n}" if db.one("SELECT approved a FROM videos WHERE id=?", n)["a"] else f"Video #{n} chưa có phim để xem nên được làm tiếp, xong rồi bạn duyệt sau"
     if do == "video_cancel":
         engine.cancel_video(n)
         return f"Đã hủy video #{n}"

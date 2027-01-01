@@ -81,3 +81,13 @@ def test_old_database_upgrades(world, tmp_path, monkeypatch):
     c.execute("INSERT INTO stats(day,scope,ref,views) VALUES('2026-12-31','channel','UCx',5)"); c.commit(); c.close()
     monkeypatch.setattr(db, "DATA", p)
     assert db.one("SELECT views,ctr,source FROM stats") == {"views": 5, "ctr": None, "source": "studio"}
+
+
+def test_trying_again_is_not_approving(world):
+    """"Thử lại" on a video nobody could watch yet must not let it be posted unseen."""
+    config.put("require_approval", True)
+    mk = lambda st, out: (i := db.insert("videos", title="V", angle="", format="short", status=st, script="{}", publish_at=1)) and (out and db.run("INSERT INTO outputs(video_id,language,kind) VALUES(?,'vi','main')", i), i)[1]
+    ok = lambda i: db.one("SELECT status,approved FROM videos WHERE id=?", i)
+    a, b, c, d = mk("failed", False), mk("held", False), mk("failed", True), mk("ready", True)
+    for i in (a, b, c, d): engine.resume_video(i)
+    assert ok(a) == ok(b) == {"status": "scripted", "approved": 0} and ok(c)["approved"] == 0 and ok(d) == {"status": "ready", "approved": 1}
