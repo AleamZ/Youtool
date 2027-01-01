@@ -142,3 +142,12 @@ def test_each_brain_keeps_its_own_settings(world, monkeypatch):
     n = len(asked); models.offered("openai_model"); assert len(asked) == n; config.put("openai_base", "https://khac/v1"); models.offered("openai_model"); assert asked[-1][0] == "https://khac/v1/models"
     r = models.offered("claude_model", "key"); assert [m["id"] for m in r["models"]] == ["m1", "m2"] and r["models"][0]["efforts"] == ["low"] and not r["free"] and config.get("claude_auth") == "plan"
     assert models.offered("elevenlabs_model")["models"] == [{"id": "a", "name": "A", "note": "Không có Tiếng Việt"}]
+
+
+def test_reads_the_gmail_of_a_channel(world, monkeypatch):
+    from app import studio, youtube
+    db.run("DELETE FROM channels"); youtube.register("UCgmail", "Kênh", "chrome:gm1"); cid = db.one("SELECT id FROM channels WHERE yt_id='UCgmail'")["id"]
+    monkeypatch.setattr(tools, "who", lambda w, a=0: {"ok": False, "email": "", "plan": ""})
+    assert tools.people()["google"] == {cid: ""}  # chưa có file thì để trống, không lỗi
+    d = studio.profile_dir("gm1") / "Default"; d.mkdir(parents=True); (d / "Preferences").write_text(json.dumps({"account_info": [{"email": "a@example.com"}]}), encoding="utf-8")
+    assert tools.people()["google"] == {cid: "a@example.com"}
