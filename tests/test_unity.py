@@ -102,3 +102,36 @@ def test_new_project_is_marked(fake):
     exe = unity.find()
     root = unity._project(exe)
     assert unity.version(exe) in (root / "ProjectSettings/ProjectVersion.txt").read_text()  # thiếu thì Unity tải thêm hàng chục gói
+
+
+def test_a_missing_licence_is_waited_for(fake, monkeypatch):
+    """No licence is not the video's fault: the job waits and comes back, and waiting never uses up its tries."""
+    from app import activity, engine
+    (fake / "fail").write_text("No valid Unity Editor license found"); runs = lambda: len((fake / "runs").read_text())
+    vid = db.insert("videos", title="Phim", angle="", format="short", status="scripted", publish_at=time.time())
+    monkeypatch.setitem(engine.JOBS, "render", lambda v: unity.render([{"folder": str(fake / "c"), "frames": 1}])); db.enqueue("render", vid)
+    job = lambda: db.one("SELECT * FROM jobs WHERE kind='render' AND ref=?", vid)
+    for i in range(6):
+        db.run("UPDATE jobs SET run_at=0"); engine.execute(engine.claim(True))
+        assert job()["status"] == "queued" and job()["attempts"] == 0 and 0 < job()["run_at"] - time.time() <= 606
+    n = runs(); unity.last["at"] -= unity.BLOCKED + 1; db.run("UPDATE jobs SET run_at=0"); engine.execute(engine.claim(True)); assert runs() == n + 1  # đủ 10 phút mới mở Unity lại
+    assert "Unity Hub" in activity.public()["projects"][0]["you"][0]["text"] and db.one("SELECT status FROM videos WHERE id=?", vid)["status"] == "scripted"
+    (fake / "fail").write_text("YOUTOOL FAIL hỏng"); unity.last.update(error="", at=0.0); db.run("UPDATE jobs SET run_at=0"); engine.execute(engine.claim(True)); assert job()["attempts"] == 1  # lỗi thật thì có tính
+    db.run("UPDATE jobs SET run_at=0"); engine.execute(engine.claim(True)); assert job()["attempts"] == 1 and job()["run_at"] > time.time() + 1700
+    n = runs(); engine.rush_video(vid); engine.execute(engine.claim(True)); assert runs() == n + 1  # làm ngay thì thử thật
+
+
+def test_finished_shots_survive_a_failure(fake, monkeypatch):
+    from PIL import Image
+    from pathlib import Path
+    specs = [media.unity_spec("backdrop", (64, 64), media.PALETTES[0], n) for n in (1, 2)]
+    def half(clips, *_):
+        d = Path(clips[0]["folder"]); d.mkdir(parents=True)
+        for i in range(clips[0]["frames"]): Image.new("RGB", (64, 64)).save(d / f"f_{i + 1:04d}.jpg")
+        e = unity.UnityError("Unity chưa có giấy phép. x"); e.wait = 605; raise e
+    monkeypatch.setattr(unity, "render", half)
+    with pytest.raises(unity.UnityError): media.unity_clips(specs)
+    assert [media._cache("unity", s).exists() for s in specs] == [True, False]
+    monkeypatch.setattr(unity, "chosen", lambda: "x"); monkeypatch.setattr(media, "unity_clips", lambda s: half([{"folder": str(fake / "z"), "frames": 0}]))
+    with pytest.raises(media.RenderError) as e: media.unity_prepare({"scenes": [{"visual": "act"}]}, (64, 64), media.PALETTES[0], {0: {}})
+    assert e.value.wait == 605

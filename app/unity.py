@@ -15,6 +15,9 @@ from . import config, db
 HERE = Path(__file__).with_name("unity")
 LOCK = threading.Lock()  # một project chỉ mở được bằng một Unity
 RETRY = 1800  # giây chờ sau một lần lỗi trước khi thử lại, để một video không đợi Unity nhiều lần
+BLOCKED = 600  # bị chặn từ bên ngoài (giấy phép, project đang mở) thì hỏi lại sớm hơn
+LICENSE = "Unity chưa có giấy phép."
+OPEN = "Project dựng hình của YouTool đang mở"
 last = {"error": "", "at": 0.0}
 
 
@@ -76,13 +79,23 @@ def _project(exe: str) -> Path:
 def explain(log: str) -> str:
     low = log.lower()
     if "no valid unity editor license" in low or "no ulf license" in low or "license is not valid" in low or "com.unity.editor.headless" in low and "not found" in low:
-        return "Unity chưa có giấy phép. Hãy mở Unity Hub, đăng nhập và kích hoạt gói Personal."
+        return LICENSE + " Hãy mở Unity Hub, đăng nhập, kích hoạt gói Personal rồi để Hub mở. Đang chạy một bản Unity khác thì hãy đóng nó."
     if "another unity instance is running with this project" in low or "multiple unity instances" in low:
-        return "Project dựng hình của YouTool đang mở trong một cửa sổ Unity khác"
+        return OPEN + " trong một cửa sổ Unity khác"
     if "no graphics device" in low:
         return "Unity không dùng được card đồ họa"
     m = re.search(r"YOUTOOL FAIL ([^\n]+)", log) or re.search(r"([^\n]*error CS\d+[^\n]*)", log)
     return m[1].strip()[:300] if m else "Unity dừng giữa chừng. Xem data/unity/log.txt"
+
+
+def blocked(error: str) -> bool:
+    """Something outside the video is in the way, so trying again later is enough and the video is not at fault."""
+    return error.startswith((LICENSE, OPEN))
+
+
+def _wait(e: UnityError, seconds: float) -> UnityError:
+    e.wait = seconds  # engine.execute đợi chừng này rồi chạy lại
+    return e
 
 
 def render(clips: list[dict], timeout: int = 2400) -> None:
@@ -90,14 +103,17 @@ def render(clips: list[dict], timeout: int = 2400) -> None:
     exe = find()
     if not exe:
         raise UnityError("Chưa cài Unity")
-    if last["error"] and time.time() - last["at"] < RETRY:
-        raise UnityError(last["error"])
+    rest = last["at"] + (BLOCKED if blocked(last["error"]) else RETRY) - time.time()
+    if last["error"] and rest > 0:  # chưa mở Unity nên việc này chỉ đợi, không tính là một lần hỏng
+        raise _wait(UnityError(last["error"]), rest + 5)
     with LOCK:
         try:
             _run(exe, clips, timeout)
             last.update(error="", at=0.0)
         except UnityError as e:
             last.update(error=str(e), at=time.time())
+            if blocked(str(e)):
+                _wait(e, BLOCKED + 5)
             raise
 
 

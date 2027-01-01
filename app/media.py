@@ -289,12 +289,20 @@ def unity_clips(specs: list[dict]) -> None:
         return
     activity.say(f"Unity đang quay {len(todo)} cảnh")
     acts = lambda s: {k: [{**x, "mesh": _bin(x["mesh"], True)} for x in s[k]] for k in ("actors", "props") if k in s}
-    unity.render([{**s, **acts(s), "folder": str(out.with_suffix("").resolve()), "mesh": _bin(s["model"]) if "model" in s else ""} for out, s in todo.items()], max(2400, sum(s["frames"] for s in todo.values())))
+    broken = None
+    try:
+        unity.render([{**s, **acts(s), "folder": str(out.with_suffix("").resolve()), "mesh": _bin(s["model"]) if "model" in s else ""} for out, s in todo.items()], max(2400, sum(s["frames"] for s in todo.values())))
+    except unity.UnityError as e:
+        broken = e
     for out, s in todo.items():
+        if broken and len(list(out.with_suffix("").glob("f_*.jpg"))) != s["frames"]:
+            continue  # cảnh đã quay đủ thì giữ lại, lần sau chỉ quay phần còn thiếu
         tmp, work = out.with_suffix(".part.mp4"), out.with_suffix("")
         ff("-framerate", s["fps"], "-i", work / "f_%04d.jpg", *(["-vf", "eq=contrast=1.06:saturation=1.1,vignette=PI/11"] if s["kind"] == "act" else []), "-c:v", "libx264", "-crf", 15, "-preset", "fast", "-pix_fmt", "yuv420p", tmp)
         tmp.replace(out)
         shutil.rmtree(work, ignore_errors=True)
+    if broken:
+        raise broken
 
 
 def unity_prepare(script, size, pal, acts=None) -> bool:
@@ -308,7 +316,9 @@ def unity_prepare(script, size, pal, acts=None) -> bool:
         return True
     except (unity.UnityError, gen.GenError, RenderError, OSError) as e:
         if acts:  # không thay phim bằng thẻ chữ
-            raise RenderError(f"Unity chưa dựng được cảnh nhân vật: {e}") from None
+            out = RenderError(f"Unity chưa dựng được cảnh nhân vật: {e}")
+            out.wait = getattr(e, "wait", 0)
+            raise out from None
         db.log(f"Không dựng được bằng Unity, chuyển sang cách khác: {e}", "warn")
         return False
 

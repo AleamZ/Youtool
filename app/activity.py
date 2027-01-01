@@ -179,6 +179,8 @@ def public() -> dict:
         elif j["status"] == "queued":
             p["waiting"] += 1
             if not p["next"]:
+                if "Unity chưa có giấy phép" in j["error"]:
+                    p["you"].append({"text": f"{j['error'][:250]} YouTool tự thử lại mỗi 10 phút", "video": x["video"]})
                 p["next"] = {**x, "at": j["run_at"] if j["run_at"] > time.time() + 30 else None, "why": j["error"][:200] or (_ahead(j) if j["run_at"] <= time.time() + 30 else "")}
         elif j["kind"] in PLANNED and j["updated"] < time.time() - AGAIN - 600:
             continue  # quá giờ mà không được xếp lại nghĩa là không còn cần

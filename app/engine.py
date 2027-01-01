@@ -855,6 +855,7 @@ def rush_video(vid) -> str:
         v["status"] = "scripted" if again else "planned"
         db.update("videos", vid, status=v["status"], error="", tries=0)
     db.update("videos", vid, rush=time.time())
+    unity.last.update(error="", at=0.0)  # chủ kênh bảo làm ngay thì mở Unity thử thật, không nhắc lại lỗi cũ
     if v["status"] in ("planned", "needs_script") and acting.style(d.project) == "story_wait":
         return f"Video #{vid} được xếp lên đầu, bắt đầu ngay khi AI nhận ra nhân vật 3D của dự án"
     db.hurry("script" if v["status"] in ("planned", "needs_script") else "render", vid)
