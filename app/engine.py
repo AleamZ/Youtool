@@ -206,7 +206,7 @@ def script_prompt(v) -> str:
     lang, ln = main_lang(channel(v["channel_id"])), config.LANGS
     vis = ["title (chữ lớn, dùng cho mở đầu)", "points (2-4 ý)", "stat (một con số lớn)", "bars (biểu đồ cột)", "quote"]
     if config.get("use_blender"):
-        vis.append(f"blender (cảnh 3D từ khối cơ bản; mặt đất z=0, vật chính quanh gốc tọa độ, tối đa {max_3d()} cảnh mỗi video, dùng khi hình khối thật sự giúp hiểu)")
+        vis.append(f"blender (cảnh 3D từ khối cơ bản; mặt đất z=0, vật chính quanh gốc tọa độ, các vật không che hay chạm nhau, video dọc thì x trong khoảng -1.5 đến 1.5, tối đa {max_3d()} cảnh mỗi video, dùng khi hình khối thật sự giúp hiểu)")
     if config.get("use_ai_video"):
         vis.append(f"ai_video (clip AI, tối đa {config.get('ai_clips_per_video')} cảnh, không có người thật hay thương hiệu)")
     if config.get("use_ai_image"):

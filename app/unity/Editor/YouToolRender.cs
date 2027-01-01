@@ -74,11 +74,13 @@ public static class YouToolRender
         cam.nearClipPlane = .1f;
         cam.farClipPlane = 400;
         // ống kính 50 mm: cạnh dài của khung hình luôn nhìn được 39,6 độ
+        cam.aspect = (float)c.width / c.height;
         cam.fieldOfView = c.height >= c.width ? 39.6f : 2 * Mathf.Atan(Mathf.Tan(19.8f * Mathf.Deg2Rad) * c.height / c.width) * Mathf.Rad2Deg;
         Sun(new Vector3(48, -35, 0), back ? .7f : 1.15f, true);
         Sun(new Vector3(25, 130, 0), back ? .25f : .35f, false);
 
         var movers = new List<Mover>();
+        var fit = new List<Vector4>();  // các khối cầu phải nằm trọn trong khung: tâm và bán kính
         float top = 1, dist;
         if (back)
         {
@@ -89,7 +91,6 @@ public static class YouToolRender
         }
         else
         {
-            float reach = 1;
             GameObject floor = Primitive(PrimitiveType.Plane, null, Vector3.zero, Vector3.one * 40);
             floor.GetComponent<Renderer>().sharedMaterial = Paint(bg, .25f);
             if (!string.IsNullOrEmpty(c.mesh))  // một mô hình 3D đứng xoay trên bục
@@ -98,19 +99,20 @@ public static class YouToolRender
                 Transform stand = Shape("cylinder", Paint(Color.Lerp(bg, Color.white, .35f), .5f));
                 stand.localScale = new Vector3(2.1f, foot / 2, 2.1f);
                 stand.position = new Vector3(0, foot / 2, 0);
-                movers.Add(new Mover { t = Model(c.mesh), motion = "spin", pos = new Vector3(0, foot, 0), size = tall });
+                movers.Add(new Mover { t = Model(c.mesh), motion = "spin", pos = new Vector3(0, foot, 0), size = tall, tilt = new Vector3(0, 180, 0) });  // mặt trước của glTF nhìn về +z, máy quay ở phía -z
                 top = tall + foot;
-                reach = 2.1f;
+                fit.Add(new Vector4(0, foot + tall / 2, 0, tall / 2));
+                foreach (float x in new[] { -2.1f, 2.1f }) { fit.Add(new Vector4(x, 0, 0, .1f)); fit.Add(new Vector4(0, 0, x, .1f)); }
             }
             foreach (Obj o in c.objects ?? new Obj[0])
             {
                 float s = Mathf.Max(.1f, Mathf.Abs(o.size));
                 var p = new Vector3(o.x, Mathf.Max(o.z, s), o.y);  // z hướng lên trong kịch bản, y hướng lên trong Unity
                 top = Mathf.Max(top, p.y + s);
-                reach = Mathf.Max(reach, new Vector2(o.x, o.y).magnitude + s);
                 movers.Add(new Mover { t = Shape(o.shape, Paint(Named(o.color), .55f)), motion = o.motion, pos = p, size = s });
             }
-            dist = Mathf.Max(reach * (c.height > c.width ? 4.6f : 2.7f), top * 2.6f) + 2;
+            foreach (Mover m in movers) if (m.motion == "orbit" && Hits(m, movers)) m.motion = "bounce";  // không bay xuyên qua vật khác
+            dist = Fit(cam, movers, fit, top);
             RenderSettings.fogStartDistance = dist * 1.4f;
             RenderSettings.fogEndDistance = dist * 4;
         }
@@ -132,9 +134,7 @@ public static class YouToolRender
             }
             else
             {
-                float turn = Mathf.Atan2(.25f, 1) + Mathf.Sin(a) * .09f, r = dist * 1.03f;
-                cam.transform.position = new Vector3(Mathf.Sin(turn) * r, top * .5f + dist * .28f, -Mathf.Cos(turn) * r);
-                cam.transform.LookAt(new Vector3(0, top / 2, 0));
+                Look(cam, a, dist, top);
             }
             cam.Render();
             RenderTexture.active = rt;
@@ -146,6 +146,46 @@ public static class YouToolRender
         rt.Release();
         UnityEngine.Object.DestroyImmediate(rt);
         UnityEngine.Object.DestroyImmediate(tex);
+    }
+
+    static void Look(Camera cam, float a, float dist, float top)
+    {
+        float turn = Mathf.Atan2(.25f, 1) + Mathf.Sin(a) * .09f, r = dist * 1.03f;
+        cam.transform.position = new Vector3(Mathf.Sin(turn) * r, top * .5f + dist * .28f, -Mathf.Cos(turn) * r);
+        cam.transform.LookAt(new Vector3(0, top / 2, 0));
+    }
+
+    // Khoảng cách gần nhất mà mọi vật vẫn nằm trọn trong khung suốt vòng lặp, chừa lề 8%
+    static float Fit(Camera cam, List<Mover> movers, List<Vector4> still, float top)
+    {
+        float ty = Mathf.Tan(cam.fieldOfView * Mathf.Deg2Rad / 2) * .92f, tx = ty * cam.aspect, dist = 5;
+        for (int step = 0; step < 80; step++, dist *= 1.05f)
+        {
+            bool ok = true;
+            for (int i = 0; i < 24 && ok; i++)
+            {
+                float a = 2 * Mathf.PI * i / 24;
+                Look(cam, a, dist, top);
+                foreach (Vector4 b in still) ok &= Inside(cam.transform, b, b.w, tx, ty);
+                if (still.Count == 0) foreach (Mover m in movers) { Move(m, a); ok &= Inside(cam.transform, m.t.position, m.size * 1.2f, tx, ty); }
+            }
+            if (ok) break;
+        }
+        return dist;
+    }
+
+    static bool Inside(Transform cam, Vector3 p, float r, float tx, float ty)
+    {
+        Vector3 q = cam.InverseTransformPoint(p);
+        return q.z > r && Mathf.Abs(q.x) + r < q.z * tx && Mathf.Abs(q.y) + r < q.z * ty;
+    }
+
+    static bool Hits(Mover m, List<Mover> all)
+    {
+        float r = new Vector2(m.pos.x, m.pos.z).magnitude;
+        foreach (Mover o in all)
+            if (o != m && Mathf.Abs(new Vector2(o.pos.x, o.pos.z).magnitude - r) < (m.size + o.size) * 1.1f && Mathf.Abs(o.pos.y - m.pos.y) < (m.size + o.size) * 1.1f) return true;
+        return false;
     }
 
     static void Move(Mover m, float a)
@@ -171,15 +211,15 @@ public static class YouToolRender
     static void Backdrop(Clip c, List<Mover> movers, float fov)
     {
         var rnd = new System.Random(c.seed);
-        string[] shapes = { "sphere", "torus", "cube", "cylinder", "sphere", "cone" };
+        string[] shapes = { "sphere", "torus", "sphere", "cone", "torus" };
         for (int i = 0; i < 16; i++)
         {
-            float depth = (float)rnd.NextDouble() * 12, h = (14 + depth) * Mathf.Tan(fov / 2), w = h * c.width / c.height;
+            float depth = i * 5 % 16 * .8f, h = (14 + depth) * Mathf.Tan(fov / 2), w = h * c.width / c.height;
             float ang = (i + (float)rnd.NextDouble() * .6f) / 16 * 2 * Mathf.PI, far = .8f + (float)rnd.NextDouble() * .3f;
             Color col = i % 5 == 0 ? Color.Lerp(Hex(c.mid), Hex(c.accent), .45f) : Color.Lerp(Hex(c.dark), Hex(c.mid), .45f + (float)rnd.NextDouble() * .55f);
             movers.Add(new Mover
             {
-                t = Shape(shapes[rnd.Next(shapes.Length)], Paint(col, .6f)), motion = "float", phase = (float)rnd.NextDouble() * 6.28f,
+                t = Shape(shapes[rnd.Next(shapes.Length)], Paint(col, .35f)), motion = "float", phase = (float)rnd.NextDouble() * 6.28f,
                 pos = new Vector3(Mathf.Cos(ang) * w * far, Mathf.Sin(ang) * h * far, depth), size = .35f + (float)rnd.NextDouble() * .75f,
                 tilt = new Vector3(rnd.Next(-50, 50), rnd.Next(360), rnd.Next(-50, 50))
             });
@@ -194,6 +234,7 @@ public static class YouToolRender
         l.intensity = power;
         l.shadows = shadow ? LightShadows.Soft : LightShadows.None;
         l.shadowStrength = .75f;
+        l.shadowNormalBias = .2f;
     }
 
     // ---- hình khối, bán kính 1 quanh gốc tọa độ
@@ -207,12 +248,12 @@ public static class YouToolRender
             case "cone": Lathe(root, new[] { new Vector2(0, -1), new Vector2(1, -1), new Vector2(0, 1) }); break;
             case "torus": Torus(root, 1, .25f); break;
             case "monkey":
-                Primitive(PrimitiveType.Sphere, root, Vector3.zero, new Vector3(1.5f, 1.5f, 1.4f));
-                Primitive(PrimitiveType.Sphere, root, new Vector3(-.8f, .15f, 0), new Vector3(.6f, .6f, .25f));
-                Primitive(PrimitiveType.Sphere, root, new Vector3(.8f, .15f, 0), new Vector3(.6f, .6f, .25f));
-                Primitive(PrimitiveType.Sphere, root, new Vector3(0, -.25f, -.55f), new Vector3(.9f, .65f, .5f));
+                Ball(root, Vector3.zero, new Vector3(.75f, .75f, .7f));
+                Ball(root, new Vector3(-.8f, .15f, 0), new Vector3(.3f, .3f, .12f));
+                Ball(root, new Vector3(.8f, .15f, 0), new Vector3(.3f, .3f, .12f));
+                Ball(root, new Vector3(0, -.25f, -.55f), new Vector3(.45f, .32f, .25f));
                 break;
-            default: Primitive(PrimitiveType.Sphere, root, Vector3.zero, Vector3.one * 2); break;
+            default: Ball(root, Vector3.zero, Vector3.one); break;
         }
         foreach (Renderer r in root.GetComponentsInChildren<Renderer>()) r.sharedMaterial = m;
         return root;
@@ -254,6 +295,7 @@ public static class YouToolRender
                 var g = new GameObject("mesh", typeof(MeshFilter), typeof(MeshRenderer));
                 g.GetComponent<MeshFilter>().sharedMesh = mesh;
                 g.GetComponent<Renderer>().sharedMaterial = m;
+                g.GetComponent<Renderer>().shadowCastingMode = ShadowCastingMode.TwoSided;  // mô hình AI thường hở, bóng dễ bị vệt sáng
                 g.transform.SetParent(root, false);
             }
         }
@@ -324,6 +366,26 @@ public static class YouToolRender
         Build(root, v, n, tri);
     }
 
+    static void Ball(Transform root, Vector3 pos, Vector3 scale)  // mịn hơn quả cầu có sẵn của Unity
+    {
+        const int N = 72, K = 36;
+        var v = new List<Vector3>(); var tri = new List<int>();
+        for (int k = 0; k < K; k++)
+        {
+            int b0 = v.Count;
+            for (int i = 0; i <= N; i++)
+                for (int e = 0; e < 2; e++)
+                {
+                    float t = 2 * Mathf.PI * i / N, u = Mathf.PI * ((k + e) / (float)K - .5f);
+                    v.Add(new Vector3(Mathf.Cos(u) * Mathf.Cos(t), Mathf.Sin(u), Mathf.Cos(u) * Mathf.Sin(t)));
+                }
+            Strip(tri, b0, N);
+        }
+        Transform g = Build(root, v, v, tri);
+        g.localPosition = pos;
+        g.localScale = scale;
+    }
+
     static void Strip(List<int> tri, int b0, int n)
     {
         for (int i = 0; i < n; i++)
@@ -333,7 +395,7 @@ public static class YouToolRender
         }
     }
 
-    static void Build(Transform root, List<Vector3> v, List<Vector3> n, List<int> tri)
+    static Transform Build(Transform root, List<Vector3> v, List<Vector3> n, List<int> tri)
     {
         var mesh = new Mesh();
         mesh.SetVertices(v); mesh.SetNormals(n); mesh.SetTriangles(tri, 0);
@@ -341,6 +403,7 @@ public static class YouToolRender
         var g = new GameObject("mesh", typeof(MeshFilter), typeof(MeshRenderer));
         g.GetComponent<MeshFilter>().sharedMesh = mesh;
         g.transform.SetParent(root, false);
+        return g.transform;
     }
 
     static Material Paint(Color c, float gloss)

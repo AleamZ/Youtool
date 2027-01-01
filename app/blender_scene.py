@@ -114,7 +114,7 @@ cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
 sc.collection.objects.link(cam)
 sc.camera = cam
 portrait = spec["height"] > spec["width"]
-dist = max(reach * (4.6 if portrait else 2.7), top * 2.6) + 2
+dist = max(reach * (4.6 if portrait else 2.7), top * 2.6) + (3.5 if spec.get("model") else 2)  # bục rộng hơn khối cơ bản
 cam.location = (dist * .25, -dist, top * .5 + dist * .28)
 c = cam.constraints.new("TRACK_TO")
 c.target = bpy.data.objects["aim"]

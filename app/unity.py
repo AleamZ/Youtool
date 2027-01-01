@@ -59,6 +59,10 @@ def _project(exe: str) -> Path:
         dst.parent.mkdir(parents=True, exist_ok=True)
         if not dst.exists() or dst.name.endswith(".cs") and dst.read_bytes() != src.read_bytes():  # Unity tự ghi thêm vào manifest
             shutil.copyfile(src, dst)
+    v = root / "ProjectSettings/ProjectVersion.txt"
+    if not v.exists():  # thiếu file này Unity coi là project cũ và tải thêm hàng chục gói, lần đầu mất hơn 20 phút
+        v.parent.mkdir(exist_ok=True)
+        v.write_text(f"m_EditorVersion: {version(exe)}\n", encoding="utf-8")
     return root
 
 

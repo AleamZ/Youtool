@@ -96,3 +96,9 @@ def test_choice(fake, monkeypatch):
     config.put("engine_3d", "auto")
     monkeypatch.setenv("YOUTOOL_UNITY", "/khong/co")
     assert not unity.chosen()
+
+
+def test_new_project_is_marked(fake):
+    exe = unity.find()
+    root = unity._project(exe)
+    assert unity.version(exe) in (root / "ProjectSettings/ProjectVersion.txt").read_text()  # thiếu thì Unity tải thêm hàng chục gói

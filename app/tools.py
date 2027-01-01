@@ -40,7 +40,7 @@ def have() -> dict:
         chrome = bool(studio.find_chrome())
     except YTError:
         chrome = False
-    return {"ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")), "chrome": chrome, "blender": bool(shutil.which("blender")), "unity": bool(unity.find()), "unityhub": WINDOWS and Path(os.path.expandvars(r"%ProgramFiles%\Unity Hub\Unity Hub.exe")).exists()}
+    return {"ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")), "chrome": chrome, "blender": bool(shutil.which("blender")), "unity": bool(unity.find()), "unityhub": WINDOWS and (Path(os.path.expandvars(r"%ProgramFiles%\Unity Hub\Unity Hub.exe")).exists() or any(Path(os.path.expandvars(r"%LOCALAPPDATA%\Packages")).glob("*Unity*Hub*")))}
 
 
 def install(tool: str) -> None:
