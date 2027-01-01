@@ -64,6 +64,7 @@ class Studio(BaseHTTPRequestHandler):
         elif path.endswith("/videos/upload"): body = ROWS.replace("VID", VID)
         elif path.endswith("/explore"): body = EXPLORED.replace('"VID"', f'"{VID}"') if mode.get("explore") else "empty"
         elif path.endswith("/videos/short"): body = "empty"
+        elif mode.get("late"): body = "<div id=entity-name></div><script>setTimeout(()=>document.querySelector('#entity-name').textContent='Hiện sau',900)</script>"
         else: body = f"<div id=entity-name>{dict(mode.get('accounts', [])).get(me, 'Kênh Chrome')}</div><div class=metric-value-big>1.050</div>"
         b = ("<meta charset=utf-8>" + body).encode()
         self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
@@ -208,6 +209,17 @@ def test_one_account_many_channels(chrome, monkeypatch):
     assert not db.one("SELECT 1 FROM channels WHERE status='ok'")
     studio.remember("p1", got)  # một lần đăng nhập nối lại cả hai, không tự thêm kênh C
     assert [c["yt_id"] for c in db.q("SELECT yt_id FROM channels WHERE status='ok' ORDER BY yt_id")] == ["UCa", "UCb"]
+
+
+def test_channel_name(chrome, monkeypatch):
+    cid = sign_in(); mode["late"] = 1
+    with studio.Browser("p1") as b: assert b.channels()[0]["title"] == "Hiện sau"
+    db.update("channels", cid, title=UC)  # bản cũ lưu mã kênh làm tên
+    page = {"t": "<html>Trang xin đồng ý cookie</html>"}
+    monkeypatch.setattr(studio.httpx, "get", lambda *a, **k: SimpleNamespace(status_code=200, text=page["t"]))
+    studio.name_channels(); assert db.one("SELECT title t FROM channels")["t"] == UC
+    page["t"] = '<meta property="og:title" content="Bếp &amp; Nhà">'
+    studio.name_channels(); assert db.one("SELECT title t FROM channels")["t"] == "Bếp & Nhà"
 
 
 def test_numbers():

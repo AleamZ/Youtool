@@ -4,6 +4,7 @@ The owner signs in by hand in an ordinary Chrome window that uses a folder of it
 folder. Nothing here types a password, answers a captcha or hides the automation: when Google asks for anything, the
 work stops and the owner is told. All selectors live in S, so a change in Studio is fixed in one place.
 """
+import html
 import os
 import re
 import shutil
@@ -14,6 +15,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
+
+import httpx
 
 from . import config, db, youtube
 from .youtube import Held, NeedLogin, QuotaWait, YTError
@@ -204,6 +207,24 @@ def _spare() -> list[str]:
     return sorted(d.name for d in root.iterdir() if d.is_dir() and d.name not in used) if root.exists() else []
 
 
+def public_name(yt_id: str) -> str:
+    """The name on the channel's public page, which needs no sign-in. '' when it can't be read."""
+    try:
+        r = httpx.get(f"{YOUTUBE}/channel/{yt_id}", timeout=20, follow_redirects=True)
+    except httpx.HTTPError:
+        return ""
+    m = re.search(r'<meta property="og:title" content="([^"]+)"', r.text) if r.status_code == 200 else None
+    return html.unescape(m[1]).strip() if m else ""
+
+
+def name_channels() -> None:
+    """Replace a channel id that was saved as the name because Studio had not shown the name yet."""
+    for c in db.q("SELECT id,yt_id FROM channels WHERE title=yt_id"):
+        if n := public_name(c["yt_id"]):
+            db.update("channels", c["id"], title=n)
+            config.put("chrome_found", [{**f, "title": n} if f["yt_id"] == c["yt_id"] else f for f in found()])
+
+
 class Browser:
     """One Chrome window on one profile, driven by Playwright. The caller holds LOCK."""
 
@@ -269,6 +290,13 @@ class Browser:
         raise NeedLogin("Profile Chrome chưa đăng nhập YouTube hoặc chưa chọn kênh. Hãy bấm đăng nhập, vào tới trang YouTube Studio của kênh rồi mới đóng cửa sổ.")
 
 
+    def title(self, yt_id: str) -> str:
+        """Studio changes its address before it shows the name, so wait for the name."""
+        end = time.time() + STEP / 4
+        while not (n := self.text(S["channel_name"])) and time.time() < end:
+            self.page.wait_for_timeout(300)
+        return n or public_name(yt_id) or yt_id
+
     def switcher(self) -> list[str]:
         """YouTube's own list of the account's channels, one text per channel."""
         self.page.goto(YOUTUBE + "/channel_switcher", wait_until="domcontentloaded", timeout=60_000)
@@ -293,11 +321,11 @@ class Browser:
 
     def channels(self) -> list[dict]:
         here = self.enter()
-        out = {here: {"yt_id": here, "title": self.text(S["channel_name"]) or here, "label": ""}}
+        out = {here: {"yt_id": here, "title": self.title(here), "label": ""}}
         for n in range(min(len(self.switcher()), 50)):
             labels = self.switcher()
             if n < len(labels) and (yt_id := self.switch(n)):
-                out[yt_id] = {"yt_id": yt_id, "title": self.text(S["channel_name"]) or yt_id, "label": labels[n]}
+                out[yt_id] = {"yt_id": yt_id, "title": self.title(yt_id), "label": labels[n]}
         return list(out.values())
 
     def be(self, yt_id: str, title: str) -> None:

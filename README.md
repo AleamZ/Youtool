@@ -26,6 +26,13 @@ $env:PYTHONUTF8 = "1"; $env:YOUTOOL_PASSWORD = "mật-khẩu-của-bạn"
 .venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8080
 ```
 
+Muốn YouTool chạy ẩn và tự bật mỗi khi bạn vào Windows:
+
+```powershell
+.venv\Scripts\python youtool.py --autostart on    # đổi on thành off để tắt
+.venv\Scripts\python youtool.py                   # chạy ẩn ngay bây giờ, log ở data\youtool.log
+```
+
 Mở http://localhost:8080 và làm theo trang **Bắt đầu**. Cách này để xem và thử, còn chạy 24/7 nên dùng Docker trên máy chủ.
 
 ## Trang Bắt đầu

@@ -396,6 +396,7 @@ def save_stats(day, scope, ref, source, s):
 
 
 def job_stats(_):
+    studio.name_channels()
     day = config.today()
     for ch in db.q("SELECT * FROM channels WHERE status='ok'"):
         try:
@@ -810,6 +811,7 @@ def start() -> list[threading.Thread]:
     ts = [threading.Thread(target=_loop, args=(f,), daemon=True) for f in (_tick, lambda: _work(False), lambda: _work(True))]
     for t in ts:
         t.start()
+    threading.Thread(target=studio.name_channels, daemon=True).start()
     return ts
 
 
