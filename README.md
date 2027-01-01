@@ -79,6 +79,8 @@ Mỗi sản phẩm (ví dụ một game) là một dự án, gồm mô tả, kh�
 
 Nút **Chat với AI** có ở mọi trang. Nhắn bằng lời thường để thêm video, sửa kịch bản, đổi tiêu đề, giờ đăng, mục tiêu, lịch, tạm dừng, chạy tiếp hoặc hỏi tình hình. Mỗi lệnh hiện kết quả thật bên dưới câu trả lời. Duyệt đăng, hủy video, cho AI đọc thêm thư mục, chuyển sang công khai và tắt duyệt tay cần bạn bấm **Xác nhận**. Chat không đổi được khóa API và hạn mức chi tiêu. Mỗi tin nhắn tính vào hạn mức AI trong ngày, và chat vẫn dùng được khi hệ thống đang tạm dừng.
 
+Mỗi tin chỉ gửi cho AI phần kiến thức, tư liệu và kế hoạch liên quan tới câu hỏi. Phần còn lại AI tự tra khi cần, nên dự án lớn không làm mỗi tin tốn thêm nhiều.
+
 Dưới ô nhắn có ba nút:
 
 - **Bộ não đang dùng:** hiện dịch vụ và model, bấm để đổi ngay. Lựa chọn này áp dụng cho mọi việc của YouTool. Dưới mỗi câu trả lời có ghi model đã trả lời.

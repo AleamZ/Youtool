@@ -124,3 +124,38 @@ def test_files_and_mentions(say, web, monkeypatch, tmp_path):
     left = up("b.txt", b"chu").json(); db.run("UPDATE chat_files SET created=1 WHERE id=?", left["id"]); attach.sweep()
     assert not db.one("SELECT 1 FROM chat_files WHERE id=?", left["id"]) and attach.path(attach.file(doc["id"])).exists()
     assert go("", ("ok",), files=[up("c.txt", b"chu").json()["id"]])[-1]["text"] == "ok"
+
+
+def test_only_what_matters_is_sent(say, web):
+    """A big project: the question's own facts go in full, the rest as a list the AI can open."""
+    from app import phases, recall
+    pid = web.post("/api/projects", json={"name": "Ngọc Trai", "brief": "Game biển"}).json()["id"]
+    phases.save_note(pid, "Luật", "Không nói giá")
+    ids = [phases.save_note(pid, f"Tài liệu {i}", f"Chuyện số {i}. " + "nền chung " * 300, source="file") for i in range(30)]
+    gold = phases.save_note(pid, "Nhân vật rùa", "Rùa Bin thích ăn sứa. " + "nền chung " * 100, source="file")
+    for i in range(60): db.insert("assets", project_id=pid, kind="image", name=f"anh{i}.png", file=f"{i}.png", note="Cá heo nhảy" if i == 41 else "cảnh biển " * 20, duration=0, width=1, height=1)
+    ph = db.insert("phases", project_id=pid, name="Ra mắt", goal="Đạt mốc", status="running", position=1)
+    for i in range(20): db.insert("steps", project_id=pid, phase_id=ph, kind="ai", title=f"Bước {i}", detail="chi tiết dài " * 20 + f"cuối{i}", status="todo", position=i)
+    d = engine.desk(pid=pid); small_, full = chat._context(d, "Rùa Bin thích ăn gì?"), chat.mcp_server.get_status(0, pid)
+    n = lambda x: len(json.dumps(x, ensure_ascii=False))
+    assert n(small_) < n(full) / 3, (n(small_), n(full))
+    u = small_["du_an"]; assert "thích ăn sứa" in str(u["kien_thuc"]) and "Không nói giá" in str(u["kien_thuc"]) and len(u["kien_thuc_khac"]) + len(u["kien_thuc"]) == 32
+    assert "Cá heo" in str(recall.assets(pid, "ảnh cá heo đâu")["tu_lieu"]) and u["tu_lieu_khac"]["so_luong"]["ảnh"] >= 50
+    assert len(small_["ke_hoach"][0]["cac_buoc"]) == 20 and "cuối3" not in str(small_["ke_hoach"])
+    look = lambda **k: chat.perform(act("look_up", **k), d)
+    assert "cuối19" in look(key="ke_hoach", id=ph) and "thích ăn sứa" in look(key="kien_thuc", text="sứa") and "Chuyện số 7." in look(key="kien_thuc", id=ids[7])
+    assert "Cá heo" in look(key="tu_lieu", text="cá heo") and "value = 14000" in look(key="kien_thuc") and look(key="chien_luoc")
+    for bad in (act("look_up", key="x"), act("look_up", key="kien_thuc", id=99999)):
+        with pytest.raises(ValueError): chat.perform(bad, d)
+    with pytest.raises(ValueError): chat.perform(act("look_up", key="kien_thuc"), engine.desk())
+    # dự án nhỏ gửi nguyên như cũ
+    p2 = web.post("/api/projects", json={"name": "Nhỏ", "brief": "x"}).json()["id"]; phases.save_note(p2, "A", "chữ")
+    assert chat._context(engine.desk(pid=p2), "gì")["du_an"] == {k: v for k, v in chat.mcp_server.get_status(0, p2)["du_an"].items()}
+    # trong một lượt chat: AI tra rồi trả lời, việc tra không hiện cho chủ kênh
+    say.turns([["Để xem", act("look_up", key="kien_thuc", id=gold)], ["Ăn sứa"]])
+    web.post("/api/chat", json={"text": "@Ngọc Trai rùa ăn gì", "refs": [{"t": "project", "id": pid}]})
+    for _ in range(100):
+        m = web.get("/api/chat").json()[-1]
+        if m["state"] != "working": break
+        time.sleep(.05)
+    assert m["text"] == "Ăn sứa" and m["actions"] == [] and "thích ăn sứa" in say.prompts[1] and say.prompts[0].count("Bước 19") == 1

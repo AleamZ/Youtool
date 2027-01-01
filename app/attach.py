@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from . import config, db, engine, local, mcp_server, phases, project
+from . import config, db, engine, local, mcp_server, phases, project, recall
 
 KINDS = {"image": (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"), "clip": local.KINDS["clip"], "doc": local.KINDS["doc"] + local.KINDS["code"] + (".log", ".srt", ".vtt", ".html", ".css", ".toml", ".sql")}
 BIG = {"image": 40 << 20, "clip": 1 << 30, "doc": 20 << 20}
@@ -206,14 +206,16 @@ def resolve(refs: list, text: str) -> list[dict]:
     return out
 
 
-def details(x: dict) -> dict:
-    """What the AI should know about one mentioned thing, without having to look it up."""
+def details(x: dict, here=None) -> dict:
+    """What the AI should know about one mentioned thing, without having to look it up. here: the project whose state is sent anyway."""
     r, pid = _row(x["t"], x["id"]), x.get("project")
     head = {"nhac": "@" + x["name"], "loai": NAMES[x["t"]], "so": x["id"], **({"du_an": pid} if pid and x["t"] != "project" else {})}
     if not r:
         return head | {"ghi_chu": "không còn nữa"}
     if x["t"] == "project":
-        return head | {"mo_ta": r["brief"][:3000], "khan_gia": r["audience"], "trang_thai": r["status"], "ke_hoach": phases.outline(pid)}
+        if pid == here:
+            return head | {"ghi_chu": "chi tiết ở phần tình trạng, du_an và ke_hoach"}
+        return head | {"mo_ta": r["brief"][:3000], "khan_gia": r["audience"], "trang_thai": r["status"], "ke_hoach": recall.plan(phases.outline(pid))}
     if x["t"] == "video":
         v = mcp_server.get_video(r["id"])
         return head | {"chi_tiet": ({k: v[k] for k in ("title", "angle", "format", "status", "error", "script", "outputs")} | {"gio_dang": f"{datetime.fromtimestamp(v['publish_at'], config.tz()):%Y-%m-%d %H:%M}" if v["publish_at"] else ""})}
@@ -250,7 +252,7 @@ def look(x: dict) -> Path | None:
         return None
 
 
-def brief(files: list[dict], refs: list[dict], older: list[dict] = ()) -> tuple[str, list[Path]]:
+def brief(files: list[dict], refs: list[dict], older: list[dict] = (), here=None) -> tuple[str, list[Path]]:
     """The part of the prompt about attachments and mentions, and the pictures that go with it."""
     pics, told, left = [], [], ALL
     for f in files:
@@ -272,7 +274,7 @@ def brief(files: list[dict], refs: list[dict], older: list[dict] = ()) -> tuple[
             told.append({"so": f["id"], "ten": f["name"], "loai": TYPE[f["kind"]], "hinh_thu": len(pics), "ghi_chu": "gửi ở tin nhắn trước"})
     seen = []
     for x in refs:
-        d = details(x)
+        d = details(x, here)
         if len(pics) < PICTURES and (p := look(x)):
             pics.append(p)
             d["hinh_thu"] = len(pics)

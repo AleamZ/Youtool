@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from . import ai, attach, config, db, engine, local, mcp_server, phases, project
+from . import ai, attach, config, db, engine, local, mcp_server, phases, project, recall
 from .schemas import M
 
 ROUNDS = 6
@@ -32,6 +32,7 @@ HELP = {
     "step_add": "thêm bước: id = số phase, title, text = chi tiết, key = video/ai, format long/short nếu là video",
     "step_drop": "bỏ bước: id = số bước",
     "note_save": "ghi kiến thức chủ kênh vừa cho biết về sản phẩm: id = số ghi chú cần thay hoặc 0 để tạo mới, title, text = toàn bộ nội dung",
+    "look_up": "xem đủ phần chỉ được tóm tắt trong tình trạng: key = kien_thuc/tu_lieu/ke_hoach/chien_luoc, id = số ghi chú, tư liệu hoặc phase, hoặc 0 và text = từ khóa để tìm (cả hai trống là xem tất cả), value = đọc từ ký tự thứ mấy",
     "file_find": "tìm trong thư mục trên máy của dự án, theo tên, mô tả và nội dung: text = từ khóa, key = doc/code/image/clip/model hoặc rỗng. Dùng khi du_an chưa đủ để trả lời",
     "file_read": "đọc một file tìm được: id = so của file, value = đọc từ ký tự thứ mấy (rỗng là từ đầu)",
     "attach_read": "đọc tiếp một tài liệu đã gửi trong cuộc trò chuyện này: id = số tệp, value = đọc từ ký tự thứ mấy",
@@ -44,12 +45,12 @@ HELP = {
 NAMES = {"project_add": "Tạo dự án", "video_add": "Thêm video", "video_read": "Đọc video", "video_rewrite": "Sửa kịch bản", "video_title": "Đổi tiêu đề", "video_time": "Đổi giờ đăng",
          "video_approve": "Duyệt đăng video", "video_cancel": "Hủy video", "goal_add": "Thêm mục tiêu", "goal_close": "Kết thúc mục tiêu", "setting": "Đổi cài đặt",
          "strategy": "Lập lại chiến lược", "plan": "Lập kế hoạch", "phase_add": "Thêm phase", "phase_start": "Chạy phase", "phase_drop": "Bỏ phase", "step_add": "Thêm bước",
-         "step_drop": "Bỏ bước", "note_save": "Ghi kiến thức", "file_find": "Tìm trong máy", "file_read": "Đọc file", "attach_read": "Đọc tệp", "attach_save": "Lưu tệp vào dự án", "folder_add": "Cho AI đọc thư mục", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
+         "step_drop": "Bỏ bước", "note_save": "Ghi kiến thức", "look_up": "Xem thông tin dự án", "file_find": "Tìm trong máy", "file_read": "Đọc file", "attach_read": "Đọc tệp", "attach_save": "Lưu tệp vào dự án", "folder_add": "Cho AI đọc thư mục", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
 
 
 class Action(M):
     do: Literal["project_add", "video_add", "video_read", "video_rewrite", "video_title", "video_time", "video_approve", "video_cancel", "goal_add", "goal_close", "setting",
-                "strategy", "plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_drop", "note_save", "file_find", "file_read", "attach_read", "attach_save", "folder_add", "report", "stats", "pause", "start"]
+                "strategy", "plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_drop", "note_save", "look_up", "file_find", "file_read", "attach_read", "attach_save", "folder_add", "report", "stats", "pause", "start"]
     id: int = Field(description="Số của video, mục tiêu, dự án, phase, bước hoặc ghi chú, tùy việc; 0 nếu không dùng")
     title: str = Field(description="'' nếu không dùng")
     text: str = Field(description="'' nếu không dùng")
@@ -70,11 +71,12 @@ Chủ kênh đang nhắn trực tiếp cho bạn trong khung chat. Trả lời b
 - Chữ có @ trong tin nhắn là thứ họ chỉ tới, chi tiết ở phần "nhắc tới bằng @". Dùng đúng số ở đó.
 - Họ chỉ hỏi thì chỉ trả lời.
 - Không nói đã làm xong khi chưa thấy kết quả. Kết quả của actions sẽ được gửi lại cho bạn ở lượt sau.
+- Tình trạng chỉ gồm phần liên quan tới tin nhắn. Mục _khac là những thứ còn lại, chữ kết thúc bằng … là đã cắt ngắn. Câu trả lời hoặc việc cần làm phụ thuộc vào phần đó thì dùng look_up xem đủ trước, không đoán và không nói là không có.
 - Việc ngoài danh sách (khóa API, đăng nhập, hạn mức chi tiêu, cài phần mềm) thì nói họ làm ở trang Cài đặt.
 Các việc làm được:
 """ + "\n".join(f"- {k}: {v}" for k, v in HELP.items())
 INSIDE = {"plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_drop", "note_save", "file_find", "file_read", "folder_add"}  # chỉ dùng khi đang mở một dự án
-READS = {"video_read", "file_find", "file_read", "attach_read"}  # chỉ xem, không đổi gì
+READS = {"look_up", "video_read", "file_find", "file_read", "attach_read"}  # chỉ xem, không đổi gì
 OWN = {"video_add", "goal_add", "setting", "strategy", "plan", "phase_add"}  # id là số dự án
 PROJECT = """
 Chủ kênh đang ở trong dự án '{}'. Mọi lệnh là về dự án này, trừ khi họ nói khác.
@@ -117,6 +119,8 @@ def perform(a: dict, ch, where="0") -> str:
     do, n, cid = a["do"], a["id"], engine.key(ch) or 0
     if do.startswith("video_") and do != "video_add":
         v = _mine("videos", n, ch)
+    if do == "look_up":
+        return recall.look(ch, a["key"], n, a["text"] or a["title"], int(a["value"]) if a["value"].strip().isdigit() else 0)
     if do == "attach_read":
         return json.dumps(attach.read(n, where, int(a["value"]) if a["value"].strip().isdigit() else 0), ensure_ascii=False)
     if do == "attach_save":
@@ -208,10 +212,10 @@ def _safe(a: dict, ch, where="0") -> dict:
     return r
 
 
-def _context(ch) -> dict:
+def _context(ch, ask="") -> dict:
     cid, pid = engine.key(ch) or 0, engine.pkey(ch) or 0
     scope = ch if pid else engine.everything(ch)
-    return {"bay_gio": f"{datetime.now(config.tz()):%Y-%m-%d %H:%M}, ngày thứ {datetime.now(config.tz()).isoweekday()} trong tuần (1 là thứ Hai)", **mcp_server.get_status(cid, pid),
+    return {"bay_gio": f"{datetime.now(config.tz()):%Y-%m-%d %H:%M}, ngày thứ {datetime.now(config.tz()).isoweekday()} trong tuần (1 là thứ Hai)", **recall.trim(mcp_server.get_status(cid, pid), pid, ask),
             "muc_tieu": [{k: g[k] for k in ("id", "text", "metric", "target", "current", "deadline", "project_id")} for g in engine.goals(scope)],
             "lich": [{**v, "publish_at": v["publish_at"] and datetime.fromtimestamp(v["publish_at"], config.tz()).strftime("%Y-%m-%d %H:%M")} for v in
                      db.q(f"SELECT id,title,status,approved,publish_at,project_id FROM videos WHERE status!='cancelled' AND {engine.mine(scope)} ORDER BY id DESC LIMIT 40")],
@@ -225,15 +229,16 @@ def answer(mid: int, ch) -> None:
         where, rows = _where(ch), db.q(f"SELECT * FROM chat WHERE {_where(ch)} AND id<? ORDER BY id DESC LIMIT 13", mid)[::-1]
         sent = {r["id"]: db.q("SELECT * FROM chat_files WHERE chat_id=? ORDER BY id", r["id"]) for r in rows}
         now = rows.pop()
-        past = [{"ai": r["role"], "noi": r["text"][:1500], "da_lam": [f"{x['label']}: {x['state']}" for x in db.loads(r["actions"], [])], **({"tep": [{"so": f["id"], "ten": f["name"]} for f in sent[r["id"]]]} if sent[r["id"]] else {})} for r in rows]
+        past = [{"ai": r["role"], "noi": recall.cut(r["text"], 1500 if i >= len(rows) - 4 else 500), "da_lam": [f"{x['label']}: {x['state']}" for x in db.loads(r["actions"], [])], **({"tep": [{"so": f["id"], "ten": f["name"]} for f in sent[r["id"]]]} if sent[r["id"]] else {})} for i, r in enumerate(rows)]
         older = next((sent[r["id"]] for r in rows[::-1][:6] if sent[r["id"]]), []) if not sent[now["id"]] else []
-        about, pics = attach.brief(sent[now["id"]], db.loads(now["extra"], {}).get("refs", []), older)
+        refs, ch = db.loads(now["extra"], {}).get("refs", []), _place(mid, ch)
+        about, pics = attach.brief(sent[now["id"]], refs, older, engine.pkey(ch))
         order = now["text"] or "(không viết gì, chỉ gửi tệp)"
-        ch = _place(mid, ch)
+        ask = " ".join([order, *(f["name"] for f in sent[now["id"]]), *(r["text"][:500] for r in rows[-2:])])  # câu hỏi tiếp thường dựa vào câu trước
         text, pid = "", engine.pkey(ch)
         system = SYSTEM + (PROJECT.format(engine.proj(ch)["name"]) if pid else "")
         for n in range(ROUNDS):
-            prompt = f"{data_of(_context(ch), past)}{about}\nTin nhắn mới của chủ kênh:\n{order}"
+            prompt = f"{data_of(_context(ch, ask), past)}{about}\nTin nhắn mới của chủ kênh:\n{order}"
             if done:
                 prompt += ("\nBạn đã làm các việc sau cho tin nhắn này. Đừng làm lại. Xong rồi thì trả lời với actions = [].\n"
                            + engine.data([{k: x[k] for k in ("do", "id", "label", "state", "result")} for x in done]))
@@ -265,7 +270,11 @@ def answer(mid: int, ch) -> None:
 
 
 def data_of(status: dict, past: list) -> str:
-    return "Tình trạng kênh:\n" + engine.data(status) + "\nCác tin nhắn trước:\n" + engine.data(past)
+    return "Tình trạng kênh:\n" + _tight(status) + "\nCác tin nhắn trước:\n" + _tight(past)
+
+
+def _tight(x) -> str:
+    return engine.data(json.dumps(x, ensure_ascii=False, separators=(",", ":"), default=str))
 
 
 def _where(ch) -> str:
