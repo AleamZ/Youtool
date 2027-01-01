@@ -27,6 +27,7 @@ from .youtube import Held, NeedLogin, QuotaWait, YTError
 STUDIO = os.environ.get("YOUTOOL_STUDIO", "https://studio.youtube.com")
 YOUTUBE = os.environ.get("YOUTOOL_YOUTUBE", "https://www.youtube.com")
 HEADLESS = os.environ.get("YOUTOOL_CHROME_HEADLESS") == "1"  # chỉ dùng khi kiểm thử
+STILL = 0.5 if HEADLESS else 4  # giây địa chỉ Studio phải đứng yên mới tin là đúng kênh
 PREFIX = "chrome:"  # channels.token = "chrome:<thư mục profile>" với kênh dùng Chrome
 LOCK = threading.Lock()  # mỗi lúc chỉ mở một Chrome
 status = {"state": "", "text": ""}  # "", open, checking, trying, ok, error
@@ -282,14 +283,22 @@ class Browser:
         from playwright.sync_api import sync_playwright
         self.pw = sync_playwright().start()
         try:
-            root = hasattr(os, "geteuid") and os.geteuid() == 0
-            self.ctx = self.pw.chromium.launch_persistent_context(str(profile_dir(self.name)), executable_path=find_chrome(), headless=HEADLESS,
-                                                                  chromium_sandbox=not root, viewport={"width": 1360, "height": 900})
-            self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+            self._open()
         except BaseException:
             self.__exit__()
             raise
         return self
+
+    def _open(self):
+        root = hasattr(os, "geteuid") and os.geteuid() == 0
+        self.ctx = self.pw.chromium.launch_persistent_context(str(profile_dir(self.name)), executable_path=find_chrome(), headless=HEADLESS,
+                                                              chromium_sandbox=not root, viewport={"width": 1360, "height": 900})
+        self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+
+    def reopen(self):
+        self.ctx.close()
+        self.ctx = None
+        self._open()
 
     def __exit__(self, *_):
         try:
@@ -318,17 +327,27 @@ class Browser:
         if self.page.locator(S["verify"]).filter(visible=True).count():
             raise NeedLogin("Google yêu cầu xác minh lại. Hãy bấm Đăng nhập lại và tự làm bước đó trong Chrome.")
 
-    def enter(self, path: str = "") -> str:
-        """Open Studio and return the channel id in its address, or say that the owner has to sign in."""
-        self.page.goto(STUDIO + path, wait_until="domcontentloaded", timeout=60_000)
-        end, off = time.time() + STEP, None
+    def enter(self, path: str = "", still: float = 0) -> str:
+        """Open Studio and return the channel id in its address, or say that the owner has to sign in.
+        still: seconds the address has to stay the same, because Studio can reload itself onto another channel."""
+        for last in (False, True):
+            try:
+                self.page.goto(STUDIO + path, wait_until="domcontentloaded", timeout=60_000 if last else 30_000)
+                break
+            except Exception as e:  # Studio tự tải lại đúng lúc này thì lần mở của mình bị bỏ rơi, mở lại là được
+                if last or "Timeout" not in str(e):
+                    raise
+        end, off, seen, since = time.time() + STEP + still, None, None, 0.0
         while time.time() < end:
             self.guard()
             u = urlparse(self.page.url)
             if u.netloc == urlparse(STUDIO).netloc:
                 off = None
                 if m := re.match(r"/channel/(UC[\w-]+)", u.path):
-                    return m[1]
+                    if m[1] != seen:
+                        seen, since = m[1], time.time()
+                    if time.time() - since >= still:
+                        return m[1]
             else:
                 off = off or time.time()  # đi ngang trang đăng nhập rồi quay lại là bình thường
                 if time.time() - off > OFFSITE:
@@ -359,17 +378,19 @@ class Browser:
         return [" ".join(t.split()) for t in items.all_inner_texts()]
 
     def switch(self, n: int) -> str:
-        """Pick one entry, then ask Studio which channel is really active. '' when that entry has no channel."""
+        """Pick one entry, then ask Studio which channel is really active. '' when that entry has no channel.
+        An open Chrome keeps falling back to the channel it had, and only a fresh one starts on the new channel."""
         self.page.locator(S["account"]).filter(visible=True).nth(n).click(timeout=10_000)
         self.page.wait_for_timeout(3000 if not HEADLESS else 300)
+        self.reopen()
         try:
-            return self.enter()
+            return self.enter(still=STILL)
         except NeedLogin:
             self.guard()
             return ""
 
     def channels(self) -> list[dict]:
-        here = self.enter()
+        here = self.enter(still=STILL)
         out = {here: {"yt_id": here, "title": self.title(here), "label": ""}}
         for n in range(min(len(self.switcher()), 50)):
             labels = self.switcher()
@@ -379,10 +400,12 @@ class Browser:
 
     def be(self, yt_id: str, title: str) -> None:
         """Make this channel the active one. Studio's start page decides, because an address alone proves nothing."""
-        if self.enter() == yt_id:
+        if self.enter(still=STILL) == yt_id:
             return
         label = next((f["label"] for f in found() if f["yt_id"] == yt_id), "")
-        labels = self.switcher()
+        labels = self.switcher() or self.switcher()
+        if not labels:
+            raise YTError("YouTube chưa hiện danh sách kênh để chuyển, YouTool sẽ thử lại")
         for n in sorted(range(len(labels)), key=lambda n: labels[n] != label and title not in labels[n]):
             if len(self.switcher()) > n and self.switch(n) == yt_id:
                 return
@@ -431,6 +454,8 @@ def post(cid: int, path: str, title: str, description: str, tags: list[str], pri
         except Exception:
             b.guard()
             raise YTError("Không thấy ô chọn file trong YouTube Studio." + b.snap()) from None
+        if (m := re.search(r"/channel/(UC[\w-]+)", p.url)) and m[1] != want:
+            raise YTError("Studio vừa tự chuyển sang kênh khác, nên YouTool chưa đăng gì và sẽ thử lại")
         progress("")
         vid = ""
 

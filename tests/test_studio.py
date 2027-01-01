@@ -1,5 +1,5 @@
 """Posting through a Chrome profile, against a small stand-in for YouTube Studio. The real Studio can differ."""
-import io, os, threading, time
+import io, os, re, threading, time
 from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -53,6 +53,8 @@ class Studio(BaseHTTPRequestHandler):
         if path == "/login":  # việc chủ kênh làm trong cửa sổ Chrome thường
             self.send_response(302); self.send_header("Set-Cookie", "in=1; Max-Age=99999"); self.send_header("Location", "/"); self.end_headers(); return
         me = mode.get("active", UC)
+        kept = re.search(r"kept=(\w*)", self.headers.get("Cookie", ""))  # như Studio thật: Chrome đang mở cứ quay về kênh cũ, mở lại Chrome mới sang kênh mới
+        if kept and mode.get("sticky"): me = kept[1]
         if path == "/switch": mode["active"] = self.path.split("=")[1]; body = "home"
         elif path == "/channel_switcher":
             body = "".join(f"<ytd-account-item-renderer style='display:block' onclick=\"location='/switch?to={u}'\">{t}</ytd-account-item-renderer>" for u, t in mode.get("accounts", []))
@@ -60,7 +62,7 @@ class Studio(BaseHTTPRequestHandler):
         elif "in=1" not in self.headers.get("Cookie", ""):
             self.send_response(302); self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/signin"); self.end_headers(); return
         elif path == "/":
-            self.send_response(302); self.send_header("Location", f"/channel/{me}" if me else "/none"); self.end_headers(); return
+            self.send_response(302); self.send_header("Set-Cookie", f"kept={me}"); self.send_header("Location", f"/channel/{me}" if me else "/none"); self.end_headers(); return
         elif mode.get("m") == "verify": body = "<ytcp-auth-confirmation-dialog>Verify it's you</ytcp-auth-confirmation-dialog>"
         elif path.endswith("/videos/upload") and "d=ud" in self.path: body = DIALOG.replace("VID\"", VID + '"').replace("MODE", mode.get("m", ""))
         elif path.endswith("/videos/upload"): body = ROWS.replace("VID", VID)
@@ -192,7 +194,7 @@ def test_one_account_many_channels(chrome, monkeypatch):
     monkeypatch.setattr(studio, "STEP", 3)
     with studio.Browser("p1") as b: b.page.goto(studio.STUDIO + "/login")
     mode["accounts"] = [("UCa", "Kênh A"), ("", "Chưa có kênh"), ("UCb", "Kênh B"), ("UCc", "Kênh C")]
-    mode["active"] = "UCa"
+    mode["active"] = "UCa"; mode["sticky"] = True
     with studio.Browser("p1") as b: got = b.channels()
     assert [(g["yt_id"], g["title"]) for g in got] == [("UCa", "Kênh A"), ("UCb", "Kênh B"), ("UCc", "Kênh C")]
     studio.remember("p1", got)
