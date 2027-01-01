@@ -641,7 +641,7 @@ def _seen(row, p, half, low, high, tall):
     return (x - half) / (d * wide), (x + half) / (d * wide), y0 / (d0 * tv), y1 / (d1 * tv)
 
 
-def _settle(out, cast, group, close, tall, flip):
+def _settle(out, cast, group, close, tall, flip, tight=False):
     """Move the whole shot back or sideways until nobody is sliced by the edge, heads are inside and the logo's corner is free."""
     th = math.tan(math.radians(18)) * (9 / 16 if tall else 16 / 9)
     corner = (.44, .97, .81, .94) if tall else (.68, .97, .71, .94)
@@ -651,11 +651,14 @@ def _settle(out, cast, group, close, tall, flip):
     who = []
     for c in cast:
         w, _, *d = c["g"]["size"]
-        half = max(.16, .5 * max(w, d[0] * (1 if c["g"]["body"] in ("fish", "whale", "ray") else .5) if d else 0) / max(.01, c["g"]["size"][1])) * c["h"]
+        half = max(.16, .5 * max(w, d[0] * (1 if c["g"]["body"] in ("fish", "whale", "ray") else .8) if d else 0) / max(.01, c["g"]["size"][1])) * c["h"]
         still = [f for f in picks if math.dist(c["path"][f], c["path"][f + 1]) * FILM < .4 and abs(c["path"][f][0]) < 5]  # đang vào hay ra khỏi cảnh thì được phép cắt ngang mép
         who.append((c, half, still))
 
     props = [x for x in group if not any(x is c for c in cast)]
+
+    lead = group[0]
+    friend = next((c for c in cast if close and c is not lead and c["a"]["name"] == lead["a"]["look_at"]), None)
 
     def moved(row, zoom, pan):
         pos, mid = row[:3], row[3:6]
@@ -685,16 +688,24 @@ def _settle(out, cast, group, close, tall, flip):
                 shown = max(0.0, min(1, body[1]) - max(-1, body[0])) / max(1e-6, body[1] - body[0])
                 if mine:
                     bad += 4 * sum(max(0.0, v - .97) for v in (-face[0], face[1], face[3]))
+                if shown == 0 and not mine:  # né mép không có nghĩa là bỏ người ta ra khỏi cảnh, nhất là người đang được nhìn
+                    bad += (.1 if tight else .9) if c is friend else 0 if tight else .35
                 if 0 < shown < .97 and not (mine and close):  # quay cận người này thì thân được phép tràn khung
                     bad += .4 + min(shown, 1 - shown) * 2
             cover += any((b := faces(rows[f], c, f)) and b[0] < corner[1] and b[1] > corner[0] and b[3] > corner[2] and b[2] < corner[3] for f in picks)
+        if friend:  # chừa chỗ trống ở phía đang nhìn tới
+            row, f = rows[picks[-1]], picks[-1]
+            a, b = faces(row, lead, f), faces(row, friend, f)
+            if a and b:
+                at = (a[0] + a[1]) / 2 * (1 if b[0] + b[1] > a[0] + a[1] else -1)
+                bad += max(0.0, at - .05) * 1.2 * len(picks)
         for t in props:  # món được nhắc tới
             box = _seen(rows[picks[-1]], t["path"][0], t["h"] * .83, 0, t["h"], tall)
             bad += 3 * (sum(max(0.0, v - .97) for v in (-box[0], box[1], -box[2])) if box else 2) * len(picks) / 2
         return bad / len(picks) * 2 + cover / len(picks) * .5 + (zoom - 1) * .9 + abs(pan) * .5, cover
 
     zooms = (1, 1.1, 1.2, 1.3, 1.45, 1.6, 1.8, 2.1)
-    (_, cover), zoom, pan = min(((cost(z, p), z, p) for z in (zooms[:5] if close else zooms) for p in (0, -.15, .15, -.3, .3, -.45, .45)), key=lambda x: x[0][0])
+    (_, cover), zoom, pan = min(((cost(z, p), z, p) for z in (zooms[:5] if tight else zooms[:7] if close else zooms) for p in (0, -.15, .15, -.3, .3, -.45, .45)), key=lambda x: x[0][0])
     return [moved(r, zoom, pan) for r in out], not cover
 
 
@@ -759,4 +770,4 @@ def _camera(act, cast, frames, secs, tall, things=(), flip=False) -> tuple[list[
         a, e = math.radians(ang), math.radians(up + .3 * math.sin(1.1 * t))
         pos = [mid[0] + r * math.sin(a) * math.cos(e), max(.3, mid[1] + r * math.sin(e)), mid[2] - r * math.cos(a) * math.cos(e)]
         out.append([*pos, *mid, fov])
-    return _settle(out, cast, group, alone, tall, flip)
+    return _settle(out, cast, group, alone, tall, flip, alone and kind == "close")
