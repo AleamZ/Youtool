@@ -241,7 +241,7 @@ def answer(mid: int, ch) -> None:
                 text = "Tôi đã làm những việc dưới đây." if all(x["state"] == "done" for x in done) else "Kết quả từng việc ở dưới đây."
         db.update("chat", mid, text=text or "Xong.", state="")
     except ai.CapReached as e:
-        db.update("chat", mid, text=f"{e}. Bạn có thể tăng hạn mức ở trang Cài đặt.", state="error")
+        db.update("chat", mid, text=f"{e}.", state="error")
     except Exception as e:
         db.update("chat", mid, text=f"Tôi chưa trả lời được: {str(e)[:400] or type(e).__name__}", state="error")
     engine.kick()

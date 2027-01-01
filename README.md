@@ -68,7 +68,7 @@ Mỗi sản phẩm (ví dụ một game) là một dự án, gồm mô tả, kh�
   - **Phim 3D**: khi AI đã nhận ra nhân vật của dự án, và máy có Unity cùng Blender, video của dự án là truyện ngắn do chính các nhân vật đó diễn (bơi, đi, vẫy tay, nhìn nhau, nhảy) trong bối cảnh 3D. Nhân vật không cần có xương: YouTool tự uốn lưới, vẽ miệng và mí mắt. Nhân vật tự nói lời thoại, miệng mở theo âm thanh và chữ; mỗi nhân vật được chọn một giọng ElevenLabs hợp tuổi và giới tính rồi giữ nguyên, thiếu giọng thì đổi độ cao của giọng người kể. YouTool dựng trong project Unity của riêng nó. Đổi kiểu ở Dự án > Cài đặt > Kiểu video.
   - YouTool chỉ đọc, không sửa hay xóa gì trong thư mục đó, và không nhận cả ổ đĩa, thư mục người dùng hay thư mục hệ thống.
   - Bỏ qua Library, Backend, thư mục ẩn, file có tên giống khóa hay mật khẩu; chuỗi giống khóa trong nội dung được che trước khi gửi cho AI. Việc che dựa vào mẫu nên không thay được việc cất khóa ở nơi khác.
-  - Nội dung đọc được gửi tới bộ não AI đã chọn. Việc đọc dùng tối đa một nửa hạn mức AI mỗi ngày, chưa xong thì mai đọc tiếp.
+  - Nội dung đọc được gửi tới bộ não AI đã chọn. Với API key, việc đọc dùng tối đa một nửa hạn mức mỗi ngày, chưa xong thì mai đọc tiếp. Với gói, việc đọc tạm nghỉ khi gói Claude sắp hết lượt.
 - **Nhân vật**: xem khuôn mặt từng nhân vật, kéo mắt và miệng về đúng chỗ, nghe thử và chọn giọng.
 - **Quay thử**: cho nhân vật diễn một cảnh ngắn để xem giọng, miệng và chuyển động. Cảnh thử không bao giờ được đăng, và quay được cả khi YouTool đang tạm dừng.
 - Các dự án chung kênh được xếp giờ đăng cách nhau ít nhất 3 giờ. Ngôn ngữ đặt theo kênh.
@@ -147,17 +147,17 @@ docker compose exec youtool /venv/bin/python -m app.login codex --device-auth
 
 `--device-auth` cần được bật trong phần bảo mật của ChatGPT. Sau đó bấm **Lưu và kiểm tra kết nối**.
 
-Khi chạy 24/7 nên dùng API key, có hạn mức tiền mỗi ngày. Với gói, YouTool chỉ đếm số lần gọi:
+Khi chạy 24/7 nên dùng API key, có hạn mức tiền mỗi ngày. Với gói, YouTool không tự giới hạn: dùng tới khi nhà cung cấp báo hết lượt rồi đợi giờ mở lại, và không dùng sang phần tính tiền thêm của gói Claude. **Cài đặt › Tài khoản** cho thấy email và gói đang đăng nhập:
 
 - **Claude:** hạn mức của gói tính cho cách dùng cá nhân thông thường, và sản phẩm phục vụ người khác phải dùng API key. Xem https://code.claude.com/docs/en/legal-and-compliance
 - **ChatGPT:** OpenAI khuyên dùng API key cho việc tự động, chỉ dùng đăng nhập gói trên máy riêng đáng tin. Xem https://learn.chatgpt.com/docs/auth/ci-cd-auth
 
-**Nhiều tài khoản:** bộ não AI, ElevenLabs, ảnh AI, Meshy, Hyper3D và fal.ai đều thêm được nhiều tài khoản.
+**Nhiều tài khoản:** bộ não AI, ElevenLabs, ảnh AI, Meshy, Hyper3D và fal.ai đều thêm được nhiều tài khoản, tất cả ở **Cài đặt › Tài khoản**. Gói Claude và ChatGPT thì bấm **Đăng nhập thêm tài khoản**, trang đăng nhập chính thức mở ra và email hiện trong danh sách. Các dịch vụ còn lại chỉ cho phần mềm ngoài dùng API key, nên thêm bằng key.
 
 - API key trả phí: key đầu hết tiền hoặc không dùng được nữa thì YouTool chuyển sang key kế tiếp. Chỉ bị giới hạn tốc độ thì YouTool chờ, không chuyển.
 - Gói Claude, ChatGPT và gói miễn phí: bạn tự chọn gói đang dùng. Hết lượt thì YouTool đợi tới giờ mở lại, vì OpenAI cấm lách giới hạn và tài khoản có thể bị khóa.
 - **Bộ não dự phòng:** chọn một API key để dùng khi bộ não chính hết lượt.
-- Hạn mức mỗi ngày tính chung cho mọi tài khoản.
+- Hạn mức mỗi ngày tính chung cho mọi API key, không tính lượt của gói.
 
 ### 3. Giọng đọc
 

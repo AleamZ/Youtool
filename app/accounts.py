@@ -164,8 +164,16 @@ def public() -> dict:
     for s in NAMES:
         rs, use = rows(s), (first(s) or {}).get("id") if s not in PLANS else None
         out[s] = [{"id": a["id"], "name": a["name"], "state": "ok" if rested(a) else a["state"], "until": a["until"] if a["state"] == "empty" else None, "error": a["error"], "tier": a["tier"], "left": a["left_"],
-                   "using": a["id"] == use if use else i == 0, "today": {k: today[a["id"]][k] for k in ("n", "units", "usd")} if a["id"] in today else None} for i, a in enumerate(rs)]
+                   "tail": _tail(a), "using": a["id"] == use if use else i == 0, "today": {k: today[a["id"]][k] for k in ("n", "units", "usd")} if a["id"] in today else None} for i, a in enumerate(rs)]
+        if s in PLANS and not rs:  # chưa thêm gói nào thì vẫn cho thấy đăng nhập sẵn của máy
+            out[s] = [{"id": 0, "name": "Đăng nhập sẵn trên máy", "state": "ok", "until": None, "error": "", "tier": "may", "left": "", "tail": "", "using": True, "today": None}]
     return out
+
+
+def _tail(a) -> str:
+    """The last four characters, enough for the owner to tell their keys apart."""
+    k = config.decrypt(a["secret"]) if a["secret"] else ""
+    return k[-4:] if len(k) >= 16 else ""
 
 
 def add(service: str, name: str, key: str = "") -> int:

@@ -54,4 +54,4 @@ def test_says_what_a_project_waits_for(world, monkeypatch):
     assert "nối thư mục" in h()["text"]
     f = db.insert("folders", project_id=p, path="/x"); [db.run("INSERT INTO files(project_id,folder_id,rel,kind,state,size,mtime,created) VALUES(?,?,?,'model',?,1,1,1)", p, f, r, s) for r, s in (("a.fbx", "seen"), ("b.fbx", "done"))]
     assert "1/2" in h()["text"] and h()["at"] is None
-    config.put("cap_ai_calls", 0); assert "hết lượt" in h()["text"] and h()["at"] > time.time()
+    config.put("cap_ai_calls", 0); assert "bạn đặt" in h()["text"] and h()["at"] > time.time()

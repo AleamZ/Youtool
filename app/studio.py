@@ -90,6 +90,16 @@ def profile_of(cid: int) -> str:
     return ch["token"][len(PREFIX):] if ch and ch["token"].startswith(PREFIX) else ""
 
 
+def address(cid: int) -> str:
+    """The Google address signed in to this channel's Chrome profile, as Chrome itself noted it."""
+    name = profile_of(cid)
+    try:
+        d = json.loads((profile_dir(name) / "Default" / "Preferences").read_text(encoding="utf-8")) if name else {}
+        return ", ".join(str(a["email"]) for a in d.get("account_info") or [] if a.get("email"))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ""
+
+
 def set_status(state: str, text: str = ""):
     status.update(state=state, text=text)
 

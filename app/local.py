@@ -590,8 +590,10 @@ def _casting(pid) -> bool:
 
 
 def room(pid=None) -> bool:
-    """Reading files may use at most half of a day's AI limit, so videos and chat still have theirs. A project still looking for its characters gets a little more."""
-    u, share = ai.used("ai"), .8 if pid and _casting(pid) else .5
+    """Reading files may use at most half of a day's limit on API keys, so videos and chat still have theirs. A project still looking for its characters gets a little more."""
+    if ai.on_plan():
+        return not ai.blocked() and (ai.spare() or bool(pid) and _casting(pid))
+    u, share = ai.paid(), .8 if pid and _casting(pid) else .5
     return u["n"] < int(config.get("cap_ai_calls") * share) and u["usd"] < config.get("cap_ai_usd") * share
 
 
@@ -925,7 +927,7 @@ def public(pid) -> list[dict]:
         f["now"] = ("" if f["error"] else "Đang chờ vì YouTool tạm dừng" if config.get("paused") and (rest or not f["scanned"]) else "Đang quét thư mục" if not f["scanned"] or j and j["kind"] == "folder_scan" and f["busy"]
                     else f"Chưa đọc tiếp được: {j['error'][:150]}" if j and j["status"] == "failed" else "Đã đọc xong, tự xem lại khi có file mới" if not rest
                     else "Cần chọn bộ não AI để đọc tiếp" if not _brain() and not (m.get("look") and shutil.which("blender")) else "Cần cài Blender để xem mô hình 3D" if waits == {"model"} and m.get("look") and not m.get("seen") and not shutil.which("blender")
-                    else "Hôm nay đã dùng hết phần AI dành cho việc đọc file, mai đọc tiếp" if _brain() and not room(pid) and not m.get("look") else "Đang đọc")
+                    else (f"{(ai.blocked() or ['Gói sắp hết lượt'])[0]}, sẽ tự đọc tiếp khi gói mở lại" if ai.on_plan() else "Đã dùng hết phần hạn mức API key dành cho việc đọc file hôm nay, mai đọc tiếp") if _brain() and not room(pid) and not m.get("look") else "Đang đọc")
         del f["scanned"]
         out.append(f)
     return out

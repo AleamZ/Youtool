@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import accounts, activity, ai, cast, chat, config, db, engine, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube
+from . import accounts, activity, ai, cast, chat, config, db, engine, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube, version
 
 STATIC = Path(__file__).with_name("static")
 mcp_app = None
@@ -127,7 +127,7 @@ def state(channel: int = 0):
             "stats": db.q(f"SELECT day,SUM(views) views,SUM(subscribers) subscribers,SUM(watch_hours) watch_hours,{engine.CTR} ctr FROM stats WHERE scope='channel' AND ref IN({engine.GROUP}) GROUP BY day ORDER BY day", k, k),
             "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),
             "events": db.q("SELECT ts,level,text FROM events ORDER BY id DESC LIMIT 80"), "reports": db.q("SELECT day,body FROM reports WHERE channel_id=? ORDER BY day DESC LIMIT 30", k or 0),
-            "usage": {p: ai.used(p) for p in ("ai", "voice", "clip", "image", "model3d")}, "settings": {**config.public(), **{x: engine.cfg(ch, x) for x in config.CHANNEL_KEYS}}, "langs": config.LANGS, "redirect_uri": youtube.redirect_uri(),
+            "version": version.state, "plan": ai.on_plan(), "paid": ai.paid(), "usage": {p: ai.used(p) for p in ("ai", "voice", "clip", "image", "model3d")}, "settings": {**config.public(), **{x: engine.cfg(ch, x) for x in config.CHANNEL_KEYS}}, "langs": config.LANGS, "redirect_uri": youtube.redirect_uri(),
             "timezone": config.get("timezone")}
 
 
@@ -525,6 +525,11 @@ class Account(BaseModel):
 @web.get("/api/accounts", dependencies=OWNER)
 def account_list():
     return accounts.public()
+
+
+@web.get("/api/accounts/who", dependencies=OWNER)
+def account_people():
+    return tools.people()
 
 
 @web.post("/api/accounts", dependencies=OWNER)

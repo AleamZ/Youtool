@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 from pydantic import ValidationError
 
-from . import activity, acting, ai, config, db, gen, media, studio, unity, voice, youtube
+from . import activity, acting, ai, config, db, gen, media, studio, unity, version, voice, youtube
 from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
 
 LIVE = "('planned','needs_script','needs_translation','scripted','ready')"  # video còn trên đường tới kênh
@@ -972,6 +972,7 @@ def cancel_video(vid):
 def tick():
     """Look at the state and queue whatever is missing. Safe to run at any time."""
     adopt()
+    version.look()
     if config.get("paused"):
         return
     provider, now = config.get("ai_provider"), time.time()
@@ -1153,6 +1154,7 @@ def start() -> list[threading.Thread]:
     stop.clear()
     from . import phases
     phases.adopt()
+    unblock()
     db.run("UPDATE jobs SET status='queued' WHERE status='running'")  # tiếp tục việc dở sau khi khởi động lại
     ts = [threading.Thread(target=_loop, args=(f,), daemon=True) for f in (_tick, lambda: _work(False), lambda: _work(True))]
     for t in ts:
@@ -1161,8 +1163,15 @@ def start() -> list[threading.Thread]:
     return ts
 
 
+def unblock():
+    """Jobs parked until tomorrow by a daily limit go again when that limit no longer applies."""
+    if not ai.blocked():
+        db.run("UPDATE jobs SET run_at=? WHERE status='queued' AND run_at>? AND (error LIKE ? OR error LIKE 'Đã hết hạn mức AI%')", time.time(), time.time(), ai.OWN_CAP + "%")
+
+
 def kick():
     """Act right away after the owner or an outside AI changes something."""
+    unblock()
     tick()
     wake.set()
     wake.clear()

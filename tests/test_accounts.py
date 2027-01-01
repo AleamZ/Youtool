@@ -91,3 +91,29 @@ def test_old_keys_and_api(world, web):
     t = web.get("/api/accounts").text; assert "moi-456" not in t and "cu-123" not in t and web.get("/api/state").json()["settings"]["meshy_key"] is True
     assert web.request("DELETE", f"/api/accounts/{i}").status_code == 200 and config.get("meshy_key") == "cu-123"
     assert web.post("/api/accounts", json={"service": "x", "key": "y"}).status_code == 400 and web.post("/api/accounts", json={"service": "fal_key", "key": " "}).status_code == 400
+
+
+def test_plan_has_no_daily_cap_and_shows_who(world, web, tmp_path, monkeypatch):
+    import base64, subprocess
+    from app import activity, tools
+    db.run("DELETE FROM accounts"); config.put("ai_provider", "codex"); config.put("codex_auth", "plan"); config.put("cap_ai_calls", 2)
+    n = []
+    monkeypatch.setattr(ai, "_call", lambda *a: n.append(1) or ai.record("ai", 1, 0, "x (gói ChatGPT)") or '{"ok":true}')
+    for _ in range(4): ai.ask(ai.Ping, "", "", "x")
+    assert len(n) == 4 and ai.paid()["n"] == 0 and not ai.blocked()
+    config.put("ai_provider", "openai")
+    for _ in range(2): ai.record("ai", 1, .1, "x")
+    with pytest.raises(ai.CapReached, match="bạn đặt"): ai.ask(ai.Ping, "", "", "x")
+    j = db.insert("jobs", kind="report", ref=5, status="queued", run_at=time.time() + 9e4, error=ai.blocked()[0] + ": 2", updated=1)
+    engine.unblock(); assert db.one("SELECT run_at r FROM jobs WHERE id=?", j)["r"] > time.time() + 100
+    config.put("ai_provider", "codex"); engine.unblock(); assert db.one("SELECT run_at r FROM jobs WHERE id=?", j)["r"] <= time.time()
+    # ai đang đăng nhập
+    b = base64.urlsafe_b64encode(json.dumps({"email": "a@example.com", "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"}}).encode()).decode().rstrip("=")
+    (tmp_path / "auth.json").write_text(json.dumps({"tokens": {"id_token": f"h.{b}.bi-mat"}}))
+    monkeypatch.setattr(tools, "_exe", lambda w: w); monkeypatch.setattr(tools, "_seat", lambda w, a: {"CODEX_HOME": str(tmp_path)})
+    out = json.dumps({"loggedIn": True, "email": "b@example.com", "subscriptionType": "max"}).encode()
+    monkeypatch.setattr(tools.subprocess, "run", lambda c, **k: subprocess.CompletedProcess(c, 0, out, b""))
+    r = web.get("/api/accounts/who"); d = r.json()
+    assert d["codex_plan"]["0"] == {"ok": True, "email": "a@example.com", "plan": "plus"} and d["claude_plan"]["0"]["email"] == "b@example.com" and "bi-mat" not in r.text
+    accounts.add("meshy_key", "", "msy_abcdefghijklmnop1234"); p = accounts.public()
+    assert p["meshy_key"][0]["tail"] == "1234" and p["claude_plan"][0]["tier"] == "may" and "abcdefgh" not in json.dumps(p)

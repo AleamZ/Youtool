@@ -38,7 +38,7 @@ DEFAULTS = {
     # YouTube
     "google_client_id": "", "google_client_secret": "", "google_client_type": "web",
     # hạn mức mỗi ngày
-    "cap_ai_calls": 60, "cap_ai_usd": 10.0, "cap_voice_chars": 30000, "cap_ai_clips": 4, "cap_ai_images": 30, "cap_ai_models": 3,
+    "plan_low": 0, "cap_ai_calls": 60, "cap_ai_usd": 10.0, "cap_voice_chars": 30000, "cap_ai_clips": 4, "cap_ai_images": 30, "cap_ai_models": 3,
     # báo cáo
     "telegram_token": "", "telegram_chat": "",
     "mode_chosen": False,  # chủ kênh đã chọn duyệt tay hay tự động ở trang Bắt đầu

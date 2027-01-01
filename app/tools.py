@@ -1,4 +1,6 @@
 """What the computer running YouTool has, and one-click installs of it. Only the fixed commands below can ever run."""
+import json
+import base64
 import glob
 import os
 import shutil
@@ -6,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import accounts, ai, config, db, media, studio, unity
@@ -120,6 +123,38 @@ def signed_in(which: str, account: int = 0) -> bool:
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def who(which: str, account: int = 0) -> dict:
+    """Which person is signed in, read on this computer. Only the address and plan name leave this function, never a token."""
+    out = {"ok": False, "email": "", "plan": ""}
+    try:
+        env = {**ai.clean_env(), **_seat(which, account)}
+        if which == "claude":
+            r = subprocess.run([_exe(which), "auth", "status"], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            d = json.loads(r.stdout.decode("utf-8", "replace") or "{}")
+            return {"ok": bool(d.get("loggedIn")), "email": str(d.get("email") or ""), "plan": str(d.get("subscriptionType") or "")}
+        out["ok"] = signed_in(which, account)
+        if out["ok"]:
+            f = Path(env.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+            part = json.loads(f.read_text(encoding="utf-8"))["tokens"]["id_token"].split(".")[1]
+            d = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+            out |= {"email": str(d.get("email") or ""), "plan": str((d.get("https://api.openai.com/auth") or {}).get("chatgpt_plan_type") or "")}
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, IndexError, AttributeError, ai.AIError):
+        pass  # không đọc được tên thì trang chỉ ghi đã đăng nhập hay chưa
+    return out
+
+
+def people() -> dict:
+    """Everyone signed in: {"claude_plan": {account id: who}, "codex_plan": {...}, "google": {channel id: address}}."""
+    from . import studio
+    todo = [(s, w, a["id"]) for s, w in accounts.PLANS.items() for a in accounts.rows(s) or [{"id": 0}]]
+    with ThreadPoolExecutor(4) as ex:
+        got = list(ex.map(lambda x: who(x[1], x[2]), todo))
+    out = {s: {} for s in accounts.PLANS}
+    for (s, _, i), g in zip(todo, got):
+        out[s][i] = g
+    return {**out, "google": {c["id"]: studio.address(c["id"]) for c in db.q("SELECT id FROM channels")}}
 
 
 def login(which: str, account: int = 0) -> None:
