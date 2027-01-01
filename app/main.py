@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import ai, cast, chat, config, db, engine, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube
+from . import accounts, activity, ai, cast, chat, config, db, engine, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube
 
 STATIC = Path(__file__).with_name("static")
 mcp_app = None
@@ -122,7 +122,7 @@ def state(channel: int = 0):
     for v in vids:
         v["outputs"] = [o for o in outs if o["video_id"] == v["id"]]
     goals = engine.goals(ch)
-    return {"paused": config.get("paused"), "setup": tools.setup(bool(goals) or bool(db.one("SELECT 1 FROM goals g JOIN projects p ON p.id=g.project_id WHERE g.status='active' AND p.status='active'"))), "results": engine.performance(engine.everything(ch), 30), "projects": project.public(), "todo": engine.todos(), "channel": k, "goals": goals, "campaign": engine.campaign(ch), "videos": vids,
+    return {"paused": config.get("paused"), "setup": tools.setup(bool(goals) or bool(db.one("SELECT 1 FROM goals g JOIN projects p ON p.id=g.project_id WHERE g.status='active' AND p.status='active'"))), "results": engine.performance(engine.everything(ch), 30), "projects": project.public(), "todo": engine.todos(), "activity": activity.public(), "channel": k, "goals": goals, "campaign": engine.campaign(ch), "videos": vids,
             "chrome": studio.status, "found": [{k: f[k] for k in ("yt_id", "title", "label")} | {"handle": f.get("handle", ""), "avatar": studio.avatar_file(f["yt_id"]).exists()} for f in studio.found()], "channels": [{**c, "avatar": studio.avatar_file(c["yt_id"]).exists()} for c in db.q("SELECT id,title,yt_id,handle,language,follows,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id")],
             "stats": db.q(f"SELECT day,SUM(views) views,SUM(subscribers) subscribers,SUM(watch_hours) watch_hours,{engine.CTR} ctr FROM stats WHERE scope='channel' AND ref IN({engine.GROUP}) GROUP BY day ORDER BY day", k, k),
             "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),
@@ -173,6 +173,8 @@ def settings(b: dict, channel: int = 0, project: int = 0):
         else:
             config.put(k, v)
     if "paused" in clean:
+        if clean["paused"]:
+            activity.stop()
         db.log("Chủ kênh đã " + ("tạm dừng" if clean["paused"] else "bật") + " vận hành tự động")
     engine.kick()
     return {"ok": True}
@@ -240,6 +242,16 @@ def project_save(pid: int, b: Project):
 @web.post("/api/projects/{pid}/status/{status}", dependencies=OWNER)
 def project_status(pid: int, status: str):
     project.set_status(pid, status)
+    engine.kick()
+    return {"ok": True}
+
+
+@web.post("/api/jobs/{jid}/{act}", dependencies=OWNER)
+def job_action(jid: int, act: str):
+    do = {"retry": activity.retry, "drop": activity.drop}.get(act)
+    if not do:
+        raise HTTPException(404)
+    do(jid)
     engine.kick()
     return {"ok": True}
 
@@ -493,13 +505,48 @@ def ai_test():
 
 
 @web.get("/api/ai/login/{which}", dependencies=OWNER)
-def ai_login_state(which: str):
-    return {"ok": tools.signed_in(which)}
+def ai_login_state(which: str, account: int = 0):
+    return {"ok": tools.signed_in(which, account)}
 
 
 @web.post("/api/ai/login/{which}", dependencies=OWNER)
-def ai_login(which: str):
-    tools.login(which)
+def ai_login(which: str, account: int = 0):
+    tools.login(which, account)
+    return {"ok": True}
+
+
+# ---- nhiều tài khoản cho mỗi dịch vụ AI ---------------------------------------
+class Account(BaseModel):
+    service: str
+    name: str = ""
+    key: str = ""
+
+
+@web.get("/api/accounts", dependencies=OWNER)
+def account_list():
+    return accounts.public()
+
+
+@web.post("/api/accounts", dependencies=OWNER)
+def account_add(b: Account):
+    return {"id": accounts.add(b.service, b.name, b.key)}
+
+
+@web.post("/api/accounts/{xid}/{act}", dependencies=OWNER)
+def account_do(xid: int, act: str):
+    if act == "first":
+        accounts.prefer(xid)
+    elif act == "check":
+        return {"text": accounts.check(xid)}
+    else:
+        raise HTTPException(404)
+    engine.kick()
+    return {"ok": True}
+
+
+@web.delete("/api/accounts/{xid}", dependencies=OWNER)
+def account_drop(xid: int):
+    accounts.remove(xid)
     return {"ok": True}
 
 

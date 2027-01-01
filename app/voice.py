@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 
-from . import ai, config, db
+from . import accounts, ai, config, db
 
 API = os.environ.get("YOUTOOL_ELEVENLABS_API", "https://api.elevenlabs.io")
 
@@ -67,7 +67,7 @@ def casting(script, lang, pid=None) -> dict:
     out, new = {}, {}
     for name, a in roles.items():
         kind, was = a.get("voice") if a.get("voice") in KINDS else "woman", known.get(str(a["model"]))
-        if was and (not seen or was["id"] == teller or any(v["id"] == was["id"] for v in have)):
+        if was and (not seen or len(accounts.rows("elevenlabs_key")) > 1 or was["id"] == teller or any(v["id"] == was["id"] for v in have)):
             out[name] = was
             continue
         sex, age, pitch = KINDS[kind]
@@ -113,13 +113,16 @@ def speak(text: str, lang: str, out: Path, previous: str = "", who: dict | None 
         if previous:
             body["previous_text"] = previous[-300:]
         url = f"{API}/v1/text-to-speech/{who['id'] if who else voice_for(lang)}/with-timestamps"
-        r = httpx.post(url, headers=_headers(), json=body, timeout=300)
-        if r.status_code in (400, 422) and body.pop("previous_text", None):  # model không nhận ngữ cảnh trước
+
+        def order():
             r = httpx.post(url, headers=_headers(), json=body, timeout=300)
-        if r.status_code >= 400:
-            raise VoiceError(f"ElevenLabs trả lỗi {r.status_code}: {r.text[:200]}")
-        ai.record("voice", len(text), 0, lang)
-        d = r.json()
+            if r.status_code in (400, 422) and body.pop("previous_text", None):  # model không nhận ngữ cảnh trước
+                r = httpx.post(url, headers=_headers(), json=body, timeout=300)
+            if r.status_code >= 400:
+                raise VoiceError(f"ElevenLabs trả lỗi {r.status_code}: {r.text[:200]}")
+            ai.record("voice", len(text), 0, lang)
+            return r.json()
+        d = accounts.run("elevenlabs_key", order)
         tmp.write_bytes(base64.b64decode(d["audio_base64"]))
         align = d.get("alignment")
         if who and abs(who["pitch"] - 1) > .005:  # đổi độ cao, giữ nguyên độ dài nên mốc thời gian vẫn đúng

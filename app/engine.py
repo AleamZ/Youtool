@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 from pydantic import ValidationError
 
-from . import acting, ai, config, db, gen, media, studio, unity, voice, youtube
+from . import activity, acting, ai, config, db, gen, media, studio, unity, voice, youtube
 from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
 
 LIVE = "('planned','needs_script','needs_translation','scripted','ready')"  # video còn trên đường tới kênh
@@ -1062,9 +1062,14 @@ def post(ch, now):
 
 def claim(render: bool) -> dict | None:
     op = "=" if render else "!="
-    r = db.conn().execute(f"""UPDATE jobs SET status='running', updated=? WHERE id=(SELECT id FROM jobs WHERE status='queued' AND run_at<=? AND kind{op}'render'
-        ORDER BY run_at LIMIT 1) AND status='queued' RETURNING *""", (time.time(), time.time())).fetchall()
-    return dict(r[0]) if r else None
+    off = activity.halted()  # dự án tạm dừng thì việc của nó nằm chờ
+    for j in db.q(f"SELECT id,kind,ref FROM jobs WHERE status='queued' AND run_at<=? AND kind{op}'render' ORDER BY run_at", time.time()):
+        if off and activity.project_of(j["kind"], j["ref"]) in off:
+            continue
+        r = db.conn().execute("UPDATE jobs SET status='running', updated=? WHERE id=? AND status='queued' RETURNING *", (time.time(), j["id"])).fetchall()
+        if r:
+            return dict(r[0])
+    return None
 
 
 def requeue(j, at, msg, count=False):
@@ -1073,9 +1078,13 @@ def requeue(j, at, msg, count=False):
 
 def execute(j):
     now = time.time
+    activity.begin(j)
     try:
         JOBS[j["kind"]](j["ref"])
         db.run("UPDATE jobs SET status='done', error='', updated=? WHERE id=?", now(), j["id"])
+    except activity.Stopped:  # chủ kênh bấm dừng: phần đã xong vẫn giữ, chạy tiếp sau
+        requeue(j, now(), "")
+        db.log(f"Đã dừng việc '{activity.WORK.get(j['kind'], j['kind'])}' theo yêu cầu, sẽ làm tiếp khi bạn bật lại")
     except ai.WaitForMCP:
         db.run("UPDATE jobs SET status='done', updated=? WHERE id=?", now(), j["id"])
     except ai.CapReached as e:
@@ -1094,7 +1103,10 @@ def execute(j):
         db.log(str(e), "error")
     except Exception as e:
         msg = f"{type(e).__name__}: {e}"
-        if j["attempts"] < 3:
+        if wait := getattr(e, "wait", 0):  # mọi tài khoản đều hết hạn mức: đợi, không tính là lỗi
+            requeue(j, now() + wait, str(e))
+            db.log(f"{e}. Việc '{j['kind']}' sẽ chạy tiếp sau {f'{wait / 3600:.0f} giờ' if wait >= 5400 else f'{wait / 60:.0f} phút'}.", "warn")
+        elif j["attempts"] < 3:
             requeue(j, now() + 60 * 5 ** j["attempts"], msg, True)
             db.log(f"Việc '{j['kind']}' #{j['ref'] or ''} lỗi, sẽ thử lại: {msg}", "warn")
         else:
@@ -1107,6 +1119,8 @@ def execute(j):
                 db.run("UPDATE videos SET status='held', error=? WHERE status='ready' AND id=(SELECT video_id FROM outputs WHERE id=? AND kind='main')", msg[:500], j["ref"])
             db.log(f"Việc '{j['kind']}' #{j['ref'] or ''} thất bại sau 4 lần: {msg}", "error")
         traceback.print_exc()
+    finally:
+        activity.end()
 
 
 def _loop(fn):

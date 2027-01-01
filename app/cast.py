@@ -14,7 +14,7 @@ from . import acting, ai, config, db, gen, local, media, project, unity, voice
 
 KEEP = 6  # số cảnh quay thử giữ lại cho mỗi dự án
 LOCK = threading.Lock()
-state = {"do": "", "pid": 0, "id": 0, "error": "", "note": ""}  # một việc nặng mỗi lúc
+state = {"do": "", "pid": 0, "id": 0, "error": "", "note": "", "at": 0.0}  # một việc nặng mỗi lúc
 
 
 class Person(BaseModel):
@@ -97,7 +97,7 @@ def _start(do, pid, xid, fn):
     with LOCK:
         if state["do"]:
             raise ValueError("YouTool đang làm một việc khác với nhân vật, hãy đợi xong")
-        state.update(do=do, pid=pid, id=xid, error="", note="")
+        state.update(do=do, pid=pid, id=xid, error="", note="", at=time.time())
 
     def go():
         err = note = ""

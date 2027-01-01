@@ -1,0 +1,93 @@
+"""Several accounts per AI service, and what happens when one runs out."""
+import json
+import time
+
+import httpx
+import pytest
+
+from app import accounts, ai, config, db, engine, media, tools, voice
+from test_review import web  # noqa: F401
+
+
+def eleven(monkeypatch, spent, free=(), hit=None):
+    """ElevenLabs where the keys in `spent` have no credit left."""
+    hit = [] if hit is None else hit
+    def post(url, headers, json, timeout):
+        k = headers["xi-api-key"]; hit.append(k); rq = httpx.Request("POST", url)
+        if k in spent: return httpx.Response(402, json={"detail": {"type": "payment_required", "code": "insufficient_credits"}}, request=rq)
+        if k == "nghi": return httpx.Response(401, json={"detail": {"status": "detected_unusual_activity"}}, request=rq)
+        if k == "nhanh": return httpx.Response(429, json={"detail": {"code": "rate_limit_exceeded"}}, request=rq)
+        if k == "khac": return httpx.Response(404, json={"detail": {"code": "voice_not_found"}}, request=rq)
+        import base64, subprocess
+        return httpx.Response(200, json={"audio_base64": base64.b64encode(subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=1", "-f", "mp3", "-"], capture_output=True).stdout).decode()}, request=rq)
+    monkeypatch.setattr(voice.httpx, "post", post)
+    monkeypatch.setattr(accounts, "_eleven", lambda: {"next_character_count_reset_unix": time.time() + 7200})
+    config.put("voices", {"vi": "V"})
+    return hit
+
+
+def test_next_account_takes_over(world, tmp_path, monkeypatch):
+    db.run("DELETE FROM accounts")
+    hit, E, say = eleven(monkeypatch, {"k1"}), "elevenlabs_key", lambda n: voice.speak("Xin chào", "vi", tmp_path / f"{n}.mp3")
+    a, b = accounts.add(E, "Một", "k1"), accounts.add(E, "", "k2")
+    with pytest.raises(ValueError, match="đã có"): accounts.add(E, "", "k2")
+    say(1); assert hit == ["k1", "k2"]; say(2); assert hit[2:] == ["k2"]  # lần sau không hỏi lại tài khoản đã hết
+    p = accounts.public()[E]; assert p[0]["state"] == "empty" and p[0]["until"] > time.time() + 6000 and p[1]["using"] and p[1]["today"]["units"] == 16 and p[0]["today"] is None
+    assert ai.used("voice")["units"] == 16 and "k1" not in json.dumps(accounts.public()) + "".join(e["text"] for e in db.q("SELECT text FROM events"))
+    db.update("accounts", a, until=time.time() - 1); assert config.get(E) == "k1"  # tới hạn thì dùng lại tài khoản đầu
+    accounts.prefer(b); assert config.get(E) == "k2"
+    # mọi tài khoản đều hết: việc đợi, không thành lỗi
+    eleven(monkeypatch, {"k1", "k2"})
+    with pytest.raises(voice.VoiceError) as e: say(3)
+    assert 600 <= e.value.wait <= 7300
+    monkeypatch.setitem(engine.JOBS, "stats", lambda r: (_ for _ in ()).throw(e.value)); j = db.enqueue("stats"); j = db.one("SELECT * FROM jobs ORDER BY id DESC LIMIT 1"); engine.execute(j)
+    j = db.one("SELECT * FROM jobs WHERE id=?", j["id"]); assert j["status"] == "queued" and j["attempts"] == 0 and j["run_at"] > time.time() + 500
+
+
+def test_no_dodging(world, tmp_path, monkeypatch):
+    """A speed limit or a suspicious-activity block stays with its account, and a free tier is never rotated in."""
+    E = "elevenlabs_key"
+    for bad in ("nhanh", "nghi"):
+        db.run("DELETE FROM accounts"); hit = eleven(monkeypatch, set()); accounts.add(E, "", bad); accounts.add(E, "", "k2")
+        with pytest.raises(voice.VoiceError): voice.speak("a", "vi", tmp_path / "x.mp3")
+        assert hit == [bad] and accounts.rows(E)[0]["state"] == "ok"
+    db.run("DELETE FROM accounts"); hit = eleven(monkeypatch, {"k1"}); accounts.add(E, "", "k1"); db.update("accounts", accounts.add(E, "", "k2"), tier="free")
+    with pytest.raises(voice.VoiceError): voice.speak("a", "vi", tmp_path / "x.mp3")
+    assert hit == ["k1"]
+    accounts.add(E, "", "khac"); db.run("UPDATE accounts SET state='ok'")  # tài khoản sau không có giọng này: báo lý do đầu tiên
+    with pytest.raises(voice.VoiceError, match="402"): voice.speak("a", "vi", tmp_path / "x.mp3")
+    for t, want in (("OpenAI 429 rate_limit_exceeded", ""), ("You exceeded your current quota, please check your plan", "empty"), ("User is locked. Reason: Exhausted balance", "empty"), ("Claude API trả lỗi 400: Your credit balance is too low", "empty"),
+                    ("Meshy trả lỗi 402 (hết tiền trong tài khoản)", "empty"), ("Dịch vụ ảnh trả lỗi 401 (API key không đúng)", "bad"), ("trả lỗi 500", "")):
+        assert accounts.state(t) == want, t
+
+
+def test_plans_wait_or_use_backup(world, monkeypatch):
+    db.run("DELETE FROM accounts"); config.put("ai_provider", "codex"); config.put("codex_auth", "plan"); calls, models = [], []
+    def call(provider, system, prompt, schema, note, images=()):
+        calls.append(provider); models.append(config.get("ai_model"))
+        if provider == "codex": raise ai._tired("codex", True, "You've hit your usage limit. Try again later.")
+        return '{"ok": true}'
+    monkeypatch.setattr(ai, "_call", call); ask = lambda: ai.ask(ai.Ping, "s", "p", "n")
+    x = accounts.add("codex_plan", "Gói hai"); rs = accounts.rows("codex_plan"); assert [r["tier"] for r in rs] == ["may", ""]
+    assert accounts.plan_env("codex_plan") == {} and accounts.plan_env("codex_plan", accounts.of(x))["CODEX_HOME"].endswith(str(x))
+    with pytest.raises(ai.AIError) as e: ask()
+    assert e.value.wait > 3000 and calls == ["codex"]
+    with pytest.raises(ai.AIError, match="hết lượt"): ask()
+    assert calls == ["codex"]  # không gọi nữa, cũng không tự nhảy sang gói hai
+    config.put("ai_backup", "anthropic"); config.put("backup_model", "claude-sonnet-5-6"); config.put("anthropic_key", "k")
+    assert ask().ok and calls == ["codex", "anthropic"] and models[-1] == "claude-sonnet-5-6" and config.get("ai_model") != "claude-sonnet-5-6"
+    with pytest.raises(ai.AIError): ai.test()  # kiểm tra là kiểm tra bộ não chính
+    accounts.prefer(x); assert "tai-khoan" in accounts.plan_env("codex_plan")["CODEX_HOME"]; h = accounts.home(accounts.of(x)); assert h.exists()
+    with pytest.raises(ValueError): accounts.remove(rs[0]["id"])
+    accounts.remove(x); assert not h.exists()
+
+
+def test_old_keys_and_api(world, web):
+    db.run("DELETE FROM accounts"); db.run("INSERT OR REPLACE INTO settings(key,value) VALUES('meshy_key',?)", json.dumps(config.encrypt("cu-123")))
+    accounts.adopt(); assert config.get("meshy_key") == "cu-123" and not db.one("SELECT 1 FROM settings WHERE key='meshy_key'")
+    sign = accounts.sign_of("meshy_key")
+    r = web.post("/api/accounts", json={"service": "meshy_key", "name": "B", "key": "moi-456"}); assert r.status_code == 200; i = r.json()["id"]
+    assert web.post(f"/api/accounts/{i}/first").status_code == 200 and config.get("meshy_key") == "moi-456" and accounts.sign_of("meshy_key") == sign
+    t = web.get("/api/accounts").text; assert "moi-456" not in t and "cu-123" not in t and web.get("/api/state").json()["settings"]["meshy_key"] is True
+    assert web.request("DELETE", f"/api/accounts/{i}").status_code == 200 and config.get("meshy_key") == "cu-123"
+    assert web.post("/api/accounts", json={"service": "x", "key": "y"}).status_code == 400 and web.post("/api/accounts", json={"service": "fal_key", "key": " "}).status_code == 400

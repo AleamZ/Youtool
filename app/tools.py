@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import ai, config, db, media, studio, unity
+from . import accounts, ai, config, db, media, studio, unity
 from .youtube import YTError
 
 WINDOWS = os.name == "nt"
@@ -104,24 +104,32 @@ def _exe(which: str) -> str:
     return ai.claude_path() if which == "claude" else ai.codex_path()
 
 
-def signed_in(which: str) -> bool:
+def _seat(which: str, account: int) -> dict:
+    """Where the chosen plan account keeps its sign-in."""
+    a = accounts.of(account)
+    if account and (not a or a["service"] != which + "_plan"):
+        raise ValueError("Không có tài khoản này")
+    return accounts.plan_env(which + "_plan", a)
+
+
+def signed_in(which: str, account: int = 0) -> bool:
     """Ask the official program itself; its answer is only yes or no here."""
     cmd = [_exe(which), *(["auth", "status"] if which == "claude" else ["login", "status"])]
     try:
-        return subprocess.run(cmd, env=ai.clean_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+        return subprocess.run(cmd, env={**ai.clean_env(), **_seat(which, account)}, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
 
-def login(which: str) -> None:
+def login(which: str, account: int = 0) -> None:
     """Open the official sign-in in a window of its own on this computer."""
     _exe(which)
     if not WINDOWS:
         raise ValueError("Trên máy này hãy chạy lệnh đăng nhập ghi ở dưới")
     if (p := _login.get(which)) and p.poll() is None:
         raise ValueError("Cửa sổ đăng nhập đang mở. Hãy làm xong ở đó.")
-    _login[which] = subprocess.Popen([sys.executable, "-m", "app.login", which], cwd=Path(__file__).parents[1], creationflags=subprocess.CREATE_NEW_CONSOLE)
+    _login[which] = subprocess.Popen([sys.executable, "-m", "app.login", which], cwd=Path(__file__).parents[1], env={**os.environ, **_seat(which, account)}, creationflags=subprocess.CREATE_NEW_CONSOLE)
 
 
 # ---- các bước của trang Bắt đầu --------------------------------------------
@@ -130,13 +138,11 @@ def ai_mark() -> list:
     p = config.get("ai_provider")
     how = config.get("claude_auth") if p == "claude_agent" else config.get("codex_auth") if p == "codex" else ""
     k = {"claude_agent": "anthropic_key", "anthropic": "anthropic_key", "codex": "codex_key", "openai": "openai_key"}.get(p)
-    row = db.one("SELECT value FROM settings WHERE key=?", k) if k and how != "plan" else None
-    return [p, how, row["value"][-12:] if row else ""]
+    return [p, how, accounts.sign_of(k) if k and how != "plan" else ""]
 
 
 def voice_mark() -> str:
-    row = db.one("SELECT value FROM settings WHERE key='elevenlabs_key'")
-    return row["value"][-12:] if row else ""
+    return accounts.sign_of("elevenlabs_key")
 
 
 def setup(goals: bool) -> dict:

@@ -52,6 +52,8 @@ Sáu bước, mỗi bước tự đánh dấu khi xong: chuẩn bị máy, bộ 
 - **Kết quả**: biểu đồ, số liệu từng video và báo cáo hằng ngày.
 - **Cài đặt**: kênh, bộ não AI, dựng video (Unity, Blender, ảnh AI, mô hình 3D, giọng đọc), chế độ đăng, hạn mức, nhật ký, MCP và mật khẩu.
 
+Đầu mỗi trang hiện AI đang làm gì, ở dự án nào, đã tới bước nào và dự án nào đang kẹt hoặc chờ bạn. Bấm **Dừng dự án này** để dừng ngay tại đó: AI dừng sau bước đang làm, phần đã xong được giữ, bật lại thì làm tiếp. Video đang tải lên YouTube thì luôn được tải cho xong. Trong từng dự án có việc kế tiếp, việc kẹt kèm lý do, nút **Thử lại** và **Bỏ qua**.
+
 ## Dự án
 
 Mỗi sản phẩm (ví dụ một game) là một dự án, gồm mô tả, khán giả, liên kết, logo, ảnh chụp, clip, mục tiêu, lịch đăng và chiến lược riêng. Nhiều dự án có thể chung một kênh, hoặc mỗi dự án một kênh.
@@ -66,6 +68,8 @@ Mỗi sản phẩm (ví dụ một game) là một dự án, gồm mô tả, kh�
   - YouTool chỉ đọc, không sửa hay xóa gì trong thư mục đó, và không nhận cả ổ đĩa, thư mục người dùng hay thư mục hệ thống.
   - Bỏ qua Library, Backend, thư mục ẩn, file có tên giống khóa hay mật khẩu; chuỗi giống khóa trong nội dung được che trước khi gửi cho AI. Việc che dựa vào mẫu nên không thay được việc cất khóa ở nơi khác.
   - Nội dung đọc được gửi tới bộ não AI đã chọn. Việc đọc dùng tối đa một nửa hạn mức AI mỗi ngày, chưa xong thì mai đọc tiếp.
+- **Nhân vật**: xem khuôn mặt từng nhân vật, kéo mắt và miệng về đúng chỗ, nghe thử và chọn giọng.
+- **Quay thử**: cho nhân vật diễn một cảnh ngắn để xem giọng, miệng và chuyển động. Cảnh thử không bao giờ được đăng, và quay được cả khi YouTool đang tạm dừng.
 - Các dự án chung kênh được xếp giờ đăng cách nhau ít nhất 3 giờ. Ngôn ngữ đặt theo kênh.
 - Tạm dừng thì dự án không viết thêm và không đăng. Kết thúc thì hủy các video chưa đăng; mở lại được.
 - File nằm trong `data/projects/`. Giới hạn: logo 20 MB, ảnh 40 MB, clip 4 GB.
@@ -146,6 +150,13 @@ Khi chạy 24/7 nên dùng API key, có hạn mức tiền mỗi ngày. Với g�
 
 - **Claude:** hạn mức của gói tính cho cách dùng cá nhân thông thường, và sản phẩm phục vụ người khác phải dùng API key. Xem https://code.claude.com/docs/en/legal-and-compliance
 - **ChatGPT:** OpenAI khuyên dùng API key cho việc tự động, chỉ dùng đăng nhập gói trên máy riêng đáng tin. Xem https://learn.chatgpt.com/docs/auth/ci-cd-auth
+
+**Nhiều tài khoản:** bộ não AI, ElevenLabs, ảnh AI, Meshy, Hyper3D và fal.ai đều thêm được nhiều tài khoản.
+
+- API key trả phí: key đầu hết tiền hoặc không dùng được nữa thì YouTool chuyển sang key kế tiếp. Chỉ bị giới hạn tốc độ thì YouTool chờ, không chuyển.
+- Gói Claude, ChatGPT và gói miễn phí: bạn tự chọn gói đang dùng. Hết lượt thì YouTool đợi tới giờ mở lại, vì OpenAI cấm lách giới hạn và tài khoản có thể bị khóa.
+- **Bộ não dự phòng:** chọn một API key để dùng khi bộ não chính hết lượt.
+- Hạn mức mỗi ngày tính chung cho mọi tài khoản.
 
 ### 3. Giọng đọc
 

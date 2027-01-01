@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import acting, config, db, engine, media, phases
+from . import activity, acting, config, db, engine, media, phases
 
 KINDS = {"image": (".png", ".jpg", ".jpeg", ".webp"), "clip": (".mp4", ".mov", ".mkv", ".webm", ".avi")}
 BIG = {"logo": 20 << 20, "image": 40 << 20, "clip": 4 << 30}
@@ -87,6 +87,8 @@ def set_status(pid, status: str):
     if p["status"] == "closed" and (not p["channel_id"] or not db.one("SELECT 1 FROM channels WHERE id=? AND follows IS NULL", p["channel_id"])):
         db.update("projects", pid, channel_id=engine.key(engine.channel()))
     db.update("projects", pid, status=status)
+    if status != "active":
+        activity.stop(pid)
     db.log(f"Dự án {p['name']}: " + {"active": "đang chạy", "paused": "tạm dừng", "closed": "đã kết thúc"}[status])
 
 

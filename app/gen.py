@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
-from . import ai, config, db
+from . import accounts, ai, config, db
 
 MESHY = os.environ.get("YOUTOOL_MESHY_API", "https://api.meshy.ai")
 HYPER = os.environ.get("YOUTOOL_HYPER3D_API", "https://api.hyper3d.com")
@@ -128,8 +128,12 @@ def image(prompt: str, tall: bool, again: bool = False) -> Path:
     if out.exists() and not again:
         return out
     _cap("image", "cap_ai_images", "ảnh AI")
-    raw = _ask_image(prompt, size)
-    ai.record("image", 1, 0, config.get("image_model"))
+
+    def order():
+        raw = _ask_image(prompt, size)
+        ai.record("image", 1, 0, config.get("image_model"))
+        return raw
+    raw = accounts.run("image_key", order)
     try:
         im = Image.open(io.BytesIO(raw)).convert("RGB")
     except (OSError, ValueError, Image.DecompressionBombError):
@@ -201,7 +205,6 @@ def model(prompt: str) -> Path:
     p = provider()
     if not p:
         raise GenError("Chưa chọn Meshy hoặc Hyper3D, hoặc chưa nhập key")
-    key = config.get(p + "_key")
     out = _file("models", ".glb", p, config.get(p + "_model"), prompt)
     if out.exists():
         return out
@@ -209,10 +212,15 @@ def model(prompt: str) -> Path:
     ticket = out.with_suffix(".json")
     if not ticket.exists():
         _cap("model3d", "cap_ai_models", "mô hình 3D")
-        t = start(key, prompt)
-        ticket.write_text(json.dumps(t), encoding="utf-8")
-        ai.record("model3d", 1, 0, p)
+
+        def order():
+            t = start(config.get(p + "_key"), prompt)
+            ticket.write_text(json.dumps({**t, "acc": accounts.current()}), encoding="utf-8")
+            ai.record("model3d", 1, 0, p)
+        accounts.run(p + "_key", order)
     t, url = json.loads(ticket.read_text(encoding="utf-8")), None
+    with accounts.using(accounts.of(t.get("acc"))):  # hỏi lại đúng tài khoản đã đặt
+        key = config.get(p + "_key")
     for _ in range(180):
         try:
             url = poll(key, t)

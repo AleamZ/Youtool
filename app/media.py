@@ -15,7 +15,7 @@ import httpx
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
-from . import ai, config, db, gen, unity, voice
+from . import accounts, activity, ai, config, db, gen, unity, voice
 
 FPS = 30
 FAL = os.environ.get("YOUTOOL_FAL_API", "https://queue.fal.run")
@@ -287,6 +287,7 @@ def unity_clips(specs: list[dict]) -> None:
     todo = {out: s for s in specs if not (out := _cache("unity", s)).exists()}
     if not todo:
         return
+    activity.say(f"Unity đang quay {len(todo)} cảnh")
     acts = lambda s: {k: [{**x, "mesh": _bin(x["mesh"], True)} for x in s[k]] for k in ("actors", "props") if k in s}
     unity.render([{**s, **acts(s), "folder": str(out.with_suffix("").resolve()), "mesh": _bin(s["model"]) if "model" in s else ""} for out, s in todo.items()], max(2400, sum(s["frames"] for s in todo.values())))
     for out, s in todo.items():
@@ -455,16 +456,21 @@ def ai_clip(sc, size, dur) -> Path:
     key = config.get("fal_key")
     if not key:
         raise RenderError("Chưa nhập fal.ai key")
-    head, ticket = {"Authorization": f"Key {key}"}, out.with_suffix(".json")
+    ticket = out.with_suffix(".json")
     if not ticket.exists():
         if ai.used("clip")["n"] >= config.get("cap_ai_clips"):
             raise RenderError("Hết hạn mức clip AI trong ngày")
-        r = httpx.post(f"{FAL}/{model}", headers=head, json={k: v for k, v in spec.items() if k != "model"}, timeout=60)
-        if r.status_code >= 400:
-            raise RenderError(f"fal.ai trả lỗi {r.status_code}: {r.text[:200]}")
-        ticket.write_text(r.text, encoding="utf-8")  # nhớ yêu cầu đã trả tiền để khởi động lại không đặt hai lần
-        ai.record("clip", float(spec["duration"]), 0, model)
+
+        def order():
+            r = httpx.post(f"{FAL}/{model}", headers={"Authorization": f"Key {config.get('fal_key')}"}, json={k: v for k, v in spec.items() if k != "model"}, timeout=60)
+            if r.status_code >= 400:
+                raise RenderError(f"fal.ai trả lỗi {r.status_code}: {r.text[:200]}")
+            ticket.write_text(json.dumps({**r.json(), "acc": accounts.current()}), encoding="utf-8")  # nhớ yêu cầu đã trả tiền để khởi động lại không đặt hai lần
+            ai.record("clip", float(spec["duration"]), 0, model)
+        accounts.run("fal_key", order)
     t = json.loads(ticket.read_text(encoding="utf-8"))
+    with accounts.using(accounts.of(t.get("acc"))):  # hỏi lại đúng tài khoản đã đặt
+        head = {"Authorization": f"Key {config.get('fal_key')}"}
     for _ in range(180):
         st = httpx.get(t["status_url"], headers=head, timeout=60).json()
         if st.get("status") == "COMPLETED":
@@ -548,6 +554,7 @@ def narrate(script, lang, work: Path, pid=None) -> list[tuple[Path, list]]:
     cast = voice.casting(script, lang, pid)
     for i, sc in enumerate(script["scenes"]):
         f = work / f"a{i:02}.mp3"
+        activity.say(f"Đọc lời cảnh {i + 1}/{len(script['scenes'])}")
         who = cast.get((sc.get("act") or {}).get("speaker", ""))
         out.append((f, voice.speak(sc["narration"], lang, f, prev if who == last else "", who)))
         prev, last = sc["narration"], who
@@ -560,15 +567,18 @@ def build(script, lang, fmt, seed, work: Path, pid=None) -> dict:
     size = (1080, 1920) if fmt == "short" else (1920, 1080)
     pal = PALETTES[seed % len(PALETTES)]
     clips = narrate(script, lang, work, pid)
+    activity.say("Chuẩn bị hình ảnh")
     script, mark = pick_assets(order_models(script), pid), logo(pid)
     acts = act_shots(script, clips, size, pid, work)
     in_unity = unity_prepare(script, size, pal, acts)
     chunks, at = [], 0.0
     for i, (sc, (aud, caps)) in enumerate(zip(script["scenes"], clips)):
         seg = work / f"s{i:02}.mkv"
+        activity.say(f"Ghép cảnh {i + 1}/{len(clips)}")
         render_scene({**sc, "logo": mark, "shot": acts.get(i)}, aud, caps, size, lang, pal, seg, in_unity)
         chunks += [(at + a, at + b, x) for a, b, x in caps]
         at += voice.duration(seg)
+    activity.say("Ghép video và ảnh bìa")
     lst = work / "list.txt"
     lst.write_text("".join(f"file 's{i:02}.mkv'\n" for i in range(len(clips))), encoding="utf-8")
     out = work / "video.mp4"

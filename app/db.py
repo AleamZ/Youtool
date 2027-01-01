@@ -67,7 +67,10 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts REAL NOT NULL, leve
 CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, ts REAL NOT NULL, channel_id INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL,
   text TEXT NOT NULL, actions TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT '', project_id INTEGER);  -- state: '' | working | error
 CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, ts REAL NOT NULL, day TEXT NOT NULL,
-  provider TEXT NOT NULL, units REAL NOT NULL, usd REAL NOT NULL, note TEXT NOT NULL DEFAULT '');
+  provider TEXT NOT NULL, units REAL NOT NULL, usd REAL NOT NULL, note TEXT NOT NULL DEFAULT '', account INTEGER);
+CREATE TABLE IF NOT EXISTS accounts(       -- state: ok | empty (out of credit until `until`) | bad; tier: 'may' = the computer's own sign-in, 'free' or the plan's name
+  id INTEGER PRIMARY KEY, service TEXT NOT NULL, name TEXT NOT NULL, secret TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'ok',
+  until REAL, error TEXT NOT NULL DEFAULT '', tier TEXT NOT NULL DEFAULT '', left_ TEXT NOT NULL DEFAULT '', created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS stats(day TEXT NOT NULL, scope TEXT NOT NULL, ref TEXT NOT NULL,
   views INTEGER, likes INTEGER, comments INTEGER, subscribers INTEGER,
   impressions INTEGER, ctr REAL,            -- lượt hiện ảnh bìa và % người bấm
@@ -85,7 +88,7 @@ _migrating = threading.Lock()
 def _migrate(c: sqlite3.Connection) -> None:
     """Bring a database from before channels had campaigns of their own up to date."""
     cols = lambda t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")}
-    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat") and "handle" in cols("channels") and "rig" in cols("files"):
+    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat") and "handle" in cols("channels") and "rig" in cols("files") and "account" in cols("usage"):
         return
     c.execute("BEGIN IMMEDIATE")
     try:
@@ -96,6 +99,8 @@ def _migrate(c: sqlite3.Connection) -> None:
                 c.execute(f"ALTER TABLE {t} ADD COLUMN project_id INTEGER")
         if "project_id" not in cols("chat"):
             c.execute("ALTER TABLE chat ADD COLUMN project_id INTEGER")
+        if "account" not in cols("usage"):
+            c.execute("ALTER TABLE usage ADD COLUMN account INTEGER")
         if "rig" not in cols("files"):
             for k in ("turn INTEGER NOT NULL DEFAULT 0", "role TEXT NOT NULL DEFAULT ''", "rig TEXT NOT NULL DEFAULT ''"):
                 c.execute(f"ALTER TABLE files ADD COLUMN {k}")

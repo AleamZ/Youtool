@@ -4,6 +4,8 @@ import hmac
 import json
 import os
 import secrets
+import threading
+from contextlib import contextmanager
 from datetime import datetime
 from zoneinfo import ZoneInfo, available_timezones
 
@@ -13,6 +15,7 @@ from . import db
 
 SECRET_KEYS = {"anthropic_key", "openai_key", "codex_key", "elevenlabs_key", "fal_key", "google_client_secret",
                "telegram_token", "render_node_token", "image_key", "meshy_key", "hyper3d_key"}
+ACCOUNT_KEYS = {"anthropic_key", "openai_key", "codex_key", "elevenlabs_key", "fal_key", "image_key", "meshy_key", "hyper3d_key"}  # mỗi dịch vụ giữ được nhiều tài khoản, xem accounts.py
 INTERNAL = {"admin_hash", "mcp_token", "session_key"}
 
 DEFAULTS = {
@@ -21,7 +24,7 @@ DEFAULTS = {
     "videos_per_week": 3, "require_approval": False, "privacy": "public",
     "languages": ["vi"], "report_language": "vi", "niche": "", "forbidden": "",
     # bộ não
-    "ai_provider": "none", "ai_model": "claude-opus-5-6", "ai_effort": "medium", "ai_research": True,
+    "ai_backup": "", "backup_model": "", "ai_provider": "none", "ai_model": "claude-opus-5-6", "ai_effort": "medium", "ai_research": True,
     "claude_auth": "plan", "codex_auth": "plan", "codex_model": "gpt-6.2-sol", "codex_key": "",
     "anthropic_key": "", "openai_key": "", "openai_base": "https://api.openai.com/v1",
     # giọng đọc
@@ -49,6 +52,19 @@ LANGS = {"vi": "Tiếng Việt", "en": "English", "es": "Español", "pt": "Portu
          "nl": "Nederlands", "th": "ไทย"}
 
 
+_over = threading.local()
+
+
+@contextmanager
+def override(**k):
+    """Other values for some settings, for what this thread does inside the block."""
+    old, _over.d = getattr(_over, "d", None), k
+    try:
+        yield
+    finally:
+        _over.d = old
+
+
 def _fernet() -> Fernet:
     p = db.DATA / "secret.key"
     if not p.exists():
@@ -71,6 +87,12 @@ def decrypt(s: str) -> str:
 
 
 def get(key: str):
+    if key in ACCOUNT_KEYS:
+        from . import accounts
+        return accounts.secret(key)
+    if over := getattr(_over, "d", None):
+        if key in over:
+            return over[key]
     row = db.one("SELECT value FROM settings WHERE key=?", key)
     if row is None:
         return DEFAULTS.get(key)
@@ -79,6 +101,9 @@ def get(key: str):
 
 
 def put(key: str, value) -> None:
+    if key in ACCOUNT_KEYS:
+        from . import accounts
+        return accounts.put(key, value)
     if key in SECRET_KEYS and value:
         value = encrypt(value)
     db.run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -89,6 +114,7 @@ _RANGES = {"report_hour": (0, 23), "publish_hour": (0, 23), "videos_per_week": (
            "cap_ai_calls": (0, 5000), "cap_ai_usd": (0, 10000), "cap_voice_chars": (0, 10_000_000), "cap_ai_clips": (0, 500), "cap_ai_images": (0, 1000), "cap_ai_models": (0, 100)}
 _CHOICES = {"model3d_by": ("none", "meshy", "hyper3d"), "engine_3d": ("auto", "unity", "blender"), "privacy": ("public", "unlisted", "private"), "ai_effort": ("low", "medium", "high", "xhigh", "max"),
             "ai_provider": ("none", "claude_agent", "codex", "anthropic", "openai", "mcp", "demo"),
+            "ai_backup": ("", "claude_agent", "codex", "anthropic", "openai"),
             "claude_auth": ("plan", "key"), "codex_auth": ("plan", "key"), "google_client_type": ("web", "desktop")}
 
 
@@ -169,5 +195,7 @@ def bootstrap() -> None:
     if get("ai_provider") == "claude_cli":  # tên cũ trước khi dùng Claude Agent SDK
         put("ai_provider", "claude_agent")
         put("claude_auth", "plan")
+    from . import accounts
+    accounts.adopt()
     if not get("mcp_token"):
         put("mcp_token", secrets.token_urlsafe(32))
