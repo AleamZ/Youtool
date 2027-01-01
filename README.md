@@ -50,7 +50,7 @@ Sáu bước, mỗi bước tự đánh dấu khi xong: chuẩn bị máy, bộ 
 - **Lịch đăng**: lịch tháng của video đã đăng và sắp đăng. Bấm vào video để xem hoặc đổi giờ.
 - **Kế hoạch**: mục tiêu, chủ đề, lịch đăng, ngôn ngữ và chiến lược của AI.
 - **Kết quả**: biểu đồ, số liệu từng video và báo cáo hằng ngày.
-- **Cài đặt**: kênh, bộ não AI, giọng đọc, chế độ đăng, dựng hình, hạn mức, nhật ký, MCP và mật khẩu.
+- **Cài đặt**: kênh, bộ não AI, dựng video (Unity, Blender, ảnh AI, mô hình 3D, giọng đọc), chế độ đăng, hạn mức, nhật ký, MCP và mật khẩu.
 
 ## Chat để ra lệnh
 
@@ -136,6 +136,12 @@ Nhập ElevenLabs API key, bấm **Chọn giọng cho từng ngôn ngữ**. Elev
 ### 4. Hình ảnh
 
 Phần mềm tự vẽ cảnh chữ, biểu đồ, và cảnh 3D bằng Unity hoặc Blender. Clip AI đi qua fal.ai và mặc định đang tắt vì tính tiền theo clip. Nhạc nền: chép file `.mp3` bạn có quyền dùng vào thư mục `music` trong ổ dữ liệu.
+
+Tất cả nằm trong **Cài đặt > Dựng video**, mỗi công cụ một ô: Unity, Blender, Ảnh AI, Meshy, Hyper3D, ElevenLabs, fal.ai.
+
+**Ảnh AI:** nhập địa chỉ API, model và key của dịch vụ có API kiểu OpenAI (`POST {địa chỉ}/images/generations`), kết quả nhận được ở dạng `text/event-stream` hoặc JSON. Bấm **Lưu và tạo thử 1 ảnh** để xem kết quả ngay. Ảnh được phóng chậm thành cảnh nền.
+
+**Mô hình 3D AI:** chọn Meshy hoặc Hyper3D (Rodin), nhập key và model. AI mô tả một vật thể, dịch vụ tạo mô hình, Unity hoặc Blender dựng thành cảnh xoay. Lỗi hoặc hết hạn mức ngày thì cảnh đó thành cảnh chữ. Mô hình đã trả tiền được giữ trong `data/models` và không đặt lại khi khởi động lại.
 
 **Unity:** nếu máy chạy YouTool có Unity Editor từ 2021.3, YouTool ưu tiên dùng nó cho cảnh 3D và nền động của cảnh chữ. YouTool tạo project riêng trong `data/unity`, không đụng vào project của bạn. Kịch bản chỉ đưa số liệu về hình khối, màu và chuyển động, không đưa mã vào Unity. Cần đăng nhập Unity Hub để có giấy phép. Vào **Cài đặt › Dựng hình** bấm **Dựng thử** để kiểm tra, và chọn Unity hay Blender ở cùng trang. Unity lỗi thì YouTool dùng Blender, không có Blender thì dùng cảnh chữ.
 

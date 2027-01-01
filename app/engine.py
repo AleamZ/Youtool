@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 from pydantic import ValidationError
 
-from . import ai, config, db, media, studio, unity, voice, youtube
+from . import ai, config, db, gen, media, studio, unity, voice, youtube
 from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
 
 LIVE = "('planned','needs_script','needs_translation','scripted','ready')"  # video còn trên đường tới kênh
@@ -209,6 +209,10 @@ def script_prompt(v) -> str:
         vis.append(f"blender (cảnh 3D từ khối cơ bản; mặt đất z=0, vật chính quanh gốc tọa độ, tối đa {max_3d()} cảnh mỗi video, dùng khi hình khối thật sự giúp hiểu)")
     if config.get("use_ai_video"):
         vis.append(f"ai_video (clip AI, tối đa {config.get('ai_clips_per_video')} cảnh, không có người thật hay thương hiệu)")
+    if config.get("use_ai_image"):
+        vis.append(f"ai_image (ảnh minh họa do AI vẽ, tối đa {config.get('ai_images_per_video')} cảnh, hợp với bối cảnh và vật thật; mô tả rõ chủ thể, ánh sáng, góc máy; không chữ, không người nổi tiếng hay thương hiệu)")
+    if gen.provider():
+        vis.append(f"model3d (một vật thể 3D chi tiết do AI tạo, xoay trên bục, tối đa {config.get('ai_models_per_video')} cảnh; mô tả đúng một vật, không bối cảnh)")
     size = "4-7 cảnh, tổng lời đọc 90-130 từ, dưới 50 giây" if v["format"] == "short" else "12-22 cảnh, tổng lời đọc 700-1100 từ"
     return (f"Viết kịch bản hoàn chỉnh bằng {ln[lang]} cho video '{v['title']}'. Góc nhìn: {v['angle']}\nĐộ dài: {size}.\n"
             "Câu đầu phải nêu ngay điều gây tò mò, không chào hỏi. Lời đọc viết để nghe: câu ngắn, số viết thành chữ. "
@@ -217,7 +221,8 @@ def script_prompt(v) -> str:
 
 def normalize(s: dict) -> dict:
     """Keep expensive shots inside the limits, whatever the script asks for."""
-    left = {"blender": max_3d() if config.get("use_blender") else 0, "ai_video": config.get("ai_clips_per_video") if config.get("use_ai_video") else 0}
+    left = {"blender": max_3d() if config.get("use_blender") else 0, "ai_video": config.get("ai_clips_per_video") if config.get("use_ai_video") else 0,
+            "ai_image": config.get("ai_images_per_video") if config.get("use_ai_image") else 0, "model3d": config.get("ai_models_per_video") if gen.provider() else 0}
     for sc in s["scenes"]:
         if sc["visual"] in left:
             if left[sc["visual"]] <= 0:
@@ -441,7 +446,7 @@ def todos() -> list[dict]:
     for x in [f"Đặt ít nhất một mục tiêu{at(ch)}" for ch in owners() if not db.one("SELECT 1 FROM goals WHERE status='active' AND channel_id IS ?", key(ch))]:
         add(x, "kehoach")
     if not config.get("elevenlabs_key") and config.get("ai_provider") != "demo":
-        add("Nhập ElevenLabs API key để có giọng đọc", "caidat-giong")
+        add("Nhập ElevenLabs API key để có giọng đọc", "caidat-hinh-giong")
     if not db.one("SELECT 1 FROM channels") and config.get("ai_provider") != "demo":
         add("Kết nối kênh YouTube", "caidat-kenh")
     for x in [f"Đăng nhập Google lại cho kênh {c['title']}" for c in db.q("SELECT title FROM channels WHERE status='need_login'")]:
@@ -482,7 +487,7 @@ def facts(ch) -> dict:
                      db.q(f"SELECT title,publish_at FROM videos WHERE status IN {LIVE} AND demo=0 AND channel_id IS ? ORDER BY publish_at LIMIT 5", k)],
         "canh_bao": [e["text"] for e in db.q("SELECT text FROM events WHERE ts>? AND level!='info' ORDER BY id DESC LIMIT 8", since)],
         "viec_can_chu_kenh": todo(),
-        "chi_phi_hom_nay": {p: ai.used(p) for p in ("ai", "voice", "clip")},
+        "chi_phi_hom_nay": {p: ai.used(p) for p in ("ai", "voice", "clip", "image", "model3d")},
     }
 
 

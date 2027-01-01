@@ -48,6 +48,30 @@ MAKE = {"cube": lambda: ops.primitive_cube_add(size=1.6), "sphere": lambda: ops.
         "cylinder": lambda: ops.primitive_cylinder_add(vertices=64), "cone": lambda: ops.primitive_cone_add(vertices=64),
         "torus": lambda: ops.primitive_torus_add(major_segments=64), "monkey": lambda: ops.primitive_monkey_add()}
 top, reach = 1.0, 1.0
+if spec.get("model"):  # một mô hình 3D đứng xoay trên bục
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=spec["model"])
+    new = [o for o in bpy.data.objects if o not in before]
+    bpy.context.view_layer.update()
+    pts = [o.matrix_world @ v.co for o in new if o.type == "MESH" for v in o.data.vertices]
+    lo, hi = [min(p[i] for p in pts) for i in range(3)], [max(p[i] for p in pts) for i in range(3)]
+    k = 3.2 / max(hi[2] - lo[2], (hi[0] - lo[0]) * .8, (hi[1] - lo[1]) * .8, 1e-9)
+    hold = bpy.data.objects.new("hold", None)
+    sc.collection.objects.link(hold)
+    mid = bpy.data.objects.new("mid", None)  # đặt tâm đáy của mô hình vào trục xoay
+    sc.collection.objects.link(mid)
+    mid.parent, mid.location = hold, (-(lo[0] + hi[0]) / 2 * k, -(lo[1] + hi[1]) / 2 * k, -lo[2] * k)
+    mid.scale = (k, k, k)
+    for o in new:
+        if o.parent is None:
+            o.parent = mid
+    hold.location = (0, 0, .25)
+    for f in range(1, N + 2):
+        hold.rotation_euler = (0, 0, 2 * math.pi * (f - 1) / N)
+        hold.keyframe_insert("rotation_euler", frame=f)
+    ops.primitive_cylinder_add(vertices=96, radius=2.1, depth=.25, location=(0, 0, .125))
+    bpy.context.object.data.materials.append(material([c + (1 - c) * .2 for c in spec["bg"]], .5))
+    top, reach = 3.45, 2.1
 for o in spec["objects"]:
     MAKE[o["shape"]]()
     ob = bpy.context.object

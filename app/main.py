@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import ai, chat, config, db, engine, mcp_server, media, studio, tools, voice, youtube
+from . import ai, chat, config, db, engine, gen, mcp_server, media, studio, tools, voice, youtube
 
 STATIC = Path(__file__).with_name("static")
 mcp_app = None
@@ -42,6 +42,7 @@ web = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 @web.exception_handler(youtube.YTError)
 @web.exception_handler(voice.VoiceError)
 @web.exception_handler(ai.AIError)
+@web.exception_handler(gen.GenError)
 @web.exception_handler(ai.CapReached)
 async def friendly(_, e):
     return JSONResponse({"detail": str(e)}, 400)
@@ -123,7 +124,7 @@ def state(channel: int = 0):
             "stats": db.q(f"SELECT day,SUM(views) views,SUM(subscribers) subscribers,SUM(watch_hours) watch_hours,{engine.CTR} ctr FROM stats WHERE scope='channel' AND ref IN({engine.GROUP}) GROUP BY day ORDER BY day", k, k),
             "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),
             "events": db.q("SELECT ts,level,text FROM events ORDER BY id DESC LIMIT 80"), "reports": db.q("SELECT day,body FROM reports WHERE channel_id=? ORDER BY day DESC LIMIT 30", k or 0),
-            "usage": {p: ai.used(p) for p in ("ai", "voice", "clip")}, "settings": {**config.public(), **{x: engine.cfg(ch, x) for x in config.CHANNEL_KEYS}}, "langs": config.LANGS, "redirect_uri": youtube.redirect_uri(),
+            "usage": {p: ai.used(p) for p in ("ai", "voice", "clip", "image", "model3d")}, "settings": {**config.public(), **{x: engine.cfg(ch, x) for x in config.CHANNEL_KEYS}}, "langs": config.LANGS, "redirect_uri": youtube.redirect_uri(),
             "timezone": config.get("timezone")}
 
 
@@ -282,6 +283,32 @@ def tool_install(tool: str):
     else:
         tools.install(tool)
     return {"ok": True}
+
+
+class Try(BaseModel):
+    prompt: str = ""
+
+
+@web.post("/api/gen/image", dependencies=OWNER)
+def try_image(b: Try):
+    t = time.time()
+    f = gen.image(b.prompt.strip()[:1000] or "A cozy kitchen at sunrise, steam rising from a rice cooker, soft warm light, photo", False, again=True)
+    return {"text": f"Tạo ảnh được, mất {time.time() - t:.0f} giây", "file": f.stem}
+
+
+@web.get("/api/gen/image/{name}", dependencies=OWNER)
+def show_image(name: str):
+    f = db.DATA / "images" / f"{name}.png"
+    if not name.isalnum() or not f.exists():
+        raise HTTPException(404)
+    return FileResponse(f, headers={"Cache-Control": "no-cache"})
+
+
+@web.post("/api/gen/check/{what}", dependencies=OWNER)
+def check_3d(what: str):
+    if what not in gen.SERVICES:
+        raise HTTPException(404)
+    return {"text": gen.check(what)}
 
 
 @web.get("/api/unity/test", dependencies=OWNER)

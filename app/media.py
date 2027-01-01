@@ -15,7 +15,7 @@ import httpx
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
-from . import ai, config, db, unity, voice
+from . import ai, config, db, gen, unity, voice
 
 FPS = 30
 FAL = os.environ.get("YOUTOOL_FAL_API", "https://queue.fal.run")
@@ -203,14 +203,18 @@ def _cache(kind, spec) -> Path:
     return p / f"{kind}-{hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:20]}.mp4"
 
 
-def unity_spec(kind, size, pal, seconds, objects=()) -> dict:
+def unity_spec(kind, size, pal, seconds, objects=(), model=None) -> dict:
     n = PALETTES.index(pal) if pal in PALETTES else 0
     return {"v": 1, "kind": kind, "width": size[0], "height": size[1], "fps": FPS, "frames": seconds * FPS, "seed": n + 1,
-            "dark": pal[0], "mid": pal[1], "accent": pal[2], "objects": [dict(o) for o in objects][:8]}
+            "dark": pal[0], "mid": pal[1], "accent": pal[2], "objects": [dict(o) for o in objects][:8], **({"model": model.name} if model else {})}
+
+
+def is_3d(sc) -> bool:
+    return sc["visual"] == "blender" and bool(config.get("use_blender")) or sc["visual"] == "model3d" and bool(sc.get("glb"))
 
 
 def unity_shot(sc, size, pal) -> dict:
-    return unity_spec("shot", size, pal, 6, sc["objects"])
+    return unity_spec("shot", size, pal, 8, model=sc["glb"]) if sc.get("glb") else unity_spec("shot", size, pal, 6, sc["objects"])
 
 
 def unity_clips(specs: list[dict]) -> None:
@@ -218,7 +222,11 @@ def unity_clips(specs: list[dict]) -> None:
     todo = {out: s for s in specs if not (out := _cache("unity", s)).exists()}
     if not todo:
         return
-    unity.render([{**s, "folder": str(out.with_suffix("").resolve())} for out, s in todo.items()])
+    for s in todo.values():
+        if "model" in s and not (m := (db.DATA / "models" / s["model"]).with_suffix(".bin")).exists():
+            gen.unpack(m.with_suffix(".glb"), m)
+    unity.render([{**s, "folder": str(out.with_suffix("").resolve()), "mesh": str((db.DATA / "models" / s["model"]).with_suffix(".bin").resolve()) if "model" in s else ""}
+                  for out, s in todo.items()])
     for out, s in todo.items():
         tmp, work = out.with_suffix(".part.mp4"), out.with_suffix("")
         ff("-framerate", s["fps"], "-i", work / "f_%04d.jpg", "-c:v", "libx264", "-crf", 15, "-preset", "fast", "-pix_fmt", "yuv420p", tmp)
@@ -231,15 +239,15 @@ def unity_prepare(script, size, pal) -> bool:
     if not unity.chosen():
         return False
     try:
-        unity_clips([unity_spec("backdrop", size, pal, 10)] + [unity_shot(s, size, pal) for s in script["scenes"] if s["visual"] == "blender"])
+        unity_clips([unity_spec("backdrop", size, pal, 10)] + [unity_shot(s, size, pal) for s in script["scenes"] if is_3d(s)])
         return True
-    except (unity.UnityError, RenderError, OSError) as e:
+    except (unity.UnityError, gen.GenError, RenderError, OSError) as e:
         db.log(f"Không dựng được bằng Unity, chuyển sang cách khác: {e}", "warn")
         return False
 
 
 def unity_cached(sc, size, pal) -> Path | None:
-    out = _cache("unity", unity_shot(sc, size, pal) if sc["visual"] == "blender" else unity_spec("backdrop", size, pal, 10))
+    out = _cache("unity", unity_shot(sc, size, pal) if is_3d(sc) else unity_spec("backdrop", size, pal, 10))
     return out if out.exists() else None
 
 
@@ -250,6 +258,8 @@ def blender_clip(sc, size, pal) -> Path:
     w, h = (int(540 * q) // 2 * 2, int(960 * q) // 2 * 2) if tall else (int(960 * q) // 2 * 2, int(540 * q) // 2 * 2)
     bg = [(int(pal[1][i:i + 2], 16) / 255) ** 2.2 for i in (1, 3, 5)]
     spec = {"objects": sc["objects"][:8], "width": w, "height": h, "fps": 15, "frames": 60, "samples": max(4, int(24 * q)), "bg": bg}
+    if sc.get("glb"):
+        spec |= {"objects": [], "model": str(sc["glb"].resolve()), "frames": 120}
     url = config.get("render_node_url")
     out = _cache("node" if url else "blender", spec)
     if out.exists():
@@ -277,6 +287,33 @@ def blender_clip(sc, size, pal) -> Path:
         shutil.rmtree(work)
     tmp.replace(out)
     return out
+
+
+def image_clip(sc, size) -> Path:
+    """An AI picture with a slow, seamless zoom."""
+    pic = gen.image(sc["video_prompt"], size[1] > size[0])
+    out = _cache("image", [pic.name, size])
+    if not out.exists():
+        W, H, n = *size, 20 * FPS
+        tmp = out.with_suffix(".part.mp4")
+        ff("-i", pic, "-vf", f"scale={W * 2}:{H * 2}:force_original_aspect_ratio=increase:flags=lanczos,crop={W * 2}:{H * 2},"
+           f"zoompan=z='1.07-0.07*cos(2*PI*on/{n})':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={n}:s={W}x{H}:fps={FPS},setsar=1",
+           "-frames:v", n, "-c:v", "libx264", "-preset", "fast", "-crf", 17, "-pix_fmt", "yuv420p", tmp)
+        tmp.replace(out)
+    return out
+
+
+def order_models(script) -> dict:
+    """Get the AI 3D models first, so Unity can render every 3D shot in one start."""
+    scenes = []
+    for s in script["scenes"]:
+        if s["visual"] == "model3d":
+            try:
+                s = {**s, "glb": gen.model(s["video_prompt"])}
+            except (gen.GenError, httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+                db.log(f"Dùng cảnh chữ thay cho mô hình 3D: {e or type(e).__name__}", "warn")
+        scenes.append(s)
+    return {**script, "scenes": scenes}
 
 
 def ai_clip(sc, size, dur) -> Path:
@@ -328,13 +365,15 @@ def render_scene(sc, audio, caps, size, lang, pal, out: Path, in_unity=False):
     dur = voice.duration(audio) + .35
     clip, back, sc = None, None, dict(sc)
     try:
-        if sc["visual"] == "blender" and config.get("use_blender"):
+        if is_3d(sc):
             clip = in_unity and unity_cached(sc, size, pal) or blender_clip(sc, size, pal)
         elif sc["visual"] == "ai_video" and config.get("use_ai_video"):
             clip = ai_clip(sc, size, dur)
-    except (RenderError, httpx.HTTPError, subprocess.TimeoutExpired, ValueError, KeyError) as e:
+        elif sc["visual"] == "ai_image" and config.get("use_ai_image"):
+            clip = image_clip(sc, size)
+    except (RenderError, gen.GenError, httpx.HTTPError, subprocess.TimeoutExpired, ValueError, KeyError) as e:
         db.log(f"Dùng cảnh chữ thay cho {sc['visual']}: {e}", "warn")
-    if not clip and sc["visual"] in ("blender", "ai_video"):
+    if not clip and sc["visual"] in ("blender", "ai_video", "ai_image", "model3d"):
         sc["visual"] = "title"
     if in_unity and not clip:
         back = unity_cached({"visual": ""}, size, pal)  # cảnh chữ và biểu đồ nằm trên nền động
@@ -386,6 +425,7 @@ def build(script, lang, fmt, seed, work: Path) -> dict:
     size = (1080, 1920) if fmt == "short" else (1920, 1080)
     pal = PALETTES[seed % len(PALETTES)]
     clips = narrate(script, lang, work)
+    script = order_models(script)
     in_unity = unity_prepare(script, size, pal)
     chunks, at = [], 0.0
     for i, (sc, (aud, caps)) in enumerate(zip(script["scenes"], clips)):

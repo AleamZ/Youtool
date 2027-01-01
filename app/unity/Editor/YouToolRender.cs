@@ -11,7 +11,7 @@ using UnityEngine.Rendering;
 public static class YouToolRender
 {
     [Serializable] public class Obj { public string shape, color, motion; public float x, y, z, size; }
-    [Serializable] public class Clip { public string kind, folder, dark, mid, accent; public int width, height, fps, frames, seed; public Obj[] objects; }
+    [Serializable] public class Clip { public string kind, folder, dark, mid, accent, mesh; public int width, height, fps, frames, seed; public Obj[] objects; }
     [Serializable] public class Job { public Clip[] clips; }
 
     class Mover { public Transform t; public string motion; public Vector3 pos, tilt; public float size, phase; }
@@ -92,7 +92,17 @@ public static class YouToolRender
             float reach = 1;
             GameObject floor = Primitive(PrimitiveType.Plane, null, Vector3.zero, Vector3.one * 40);
             floor.GetComponent<Renderer>().sharedMaterial = Paint(bg, .25f);
-            foreach (Obj o in c.objects)
+            if (!string.IsNullOrEmpty(c.mesh))  // một mô hình 3D đứng xoay trên bục
+            {
+                const float tall = 3.2f, foot = .25f;
+                Transform stand = Shape("cylinder", Paint(Color.Lerp(bg, Color.white, .35f), .5f));
+                stand.localScale = new Vector3(2.1f, foot / 2, 2.1f);
+                stand.position = new Vector3(0, foot / 2, 0);
+                movers.Add(new Mover { t = Model(c.mesh), motion = "spin", pos = new Vector3(0, foot, 0), size = tall });
+                top = tall + foot;
+                reach = 2.1f;
+            }
+            foreach (Obj o in c.objects ?? new Obj[0])
             {
                 float s = Mathf.Max(.1f, Mathf.Abs(o.size));
                 var p = new Vector3(o.x, Mathf.Max(o.z, s), o.y);  // z hướng lên trong kịch bản, y hướng lên trong Unity
@@ -206,6 +216,62 @@ public static class YouToolRender
         }
         foreach (Renderer r in root.GetComponentsInChildren<Renderer>()) r.sharedMaterial = m;
         return root;
+    }
+
+    // Đọc file số liệu do YouTool tách ra từ GLB
+    static Transform Model(string path)
+    {
+        var root = new GameObject("model").transform;
+        using (var r = new BinaryReader(File.OpenRead(path)))
+        {
+            for (int left = r.ReadInt32(); left > 0; left--)
+            {
+                float[] p = Floats(r), n = Floats(r), uv = Floats(r);
+                var tri = new int[r.ReadInt32()];
+                for (int i = 0; i < tri.Length; i++) tri[i] = r.ReadInt32();
+                var color = new Color(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                byte[] tex = r.ReadBytes(r.ReadInt32());
+                var mesh = new Mesh { indexFormat = IndexFormat.UInt32 };
+                mesh.vertices = Vectors(p);
+                mesh.triangles = tri;
+                if (n.Length == p.Length) mesh.normals = Vectors(n); else mesh.RecalculateNormals();
+                if (uv.Length / 2 == p.Length / 3)
+                {
+                    var v = new Vector2[uv.Length / 2];
+                    for (int i = 0; i < v.Length; i++) v[i] = new Vector2(uv[i * 2], uv[i * 2 + 1]);
+                    mesh.uv = v;
+                }
+                mesh.RecalculateBounds();
+                color.a = 1;
+                var m = new Material(Paint(color.gamma, .3f));  // màu trong glTF là tuyến tính
+                if (tex.Length > 0)
+                {
+                    var t = new Texture2D(2, 2, TextureFormat.RGBA32, true);
+                    t.LoadImage(tex);
+                    t.anisoLevel = 8;
+                    m.mainTexture = t;
+                }
+                var g = new GameObject("mesh", typeof(MeshFilter), typeof(MeshRenderer));
+                g.GetComponent<MeshFilter>().sharedMesh = mesh;
+                g.GetComponent<Renderer>().sharedMaterial = m;
+                g.transform.SetParent(root, false);
+            }
+        }
+        return root;
+    }
+
+    static float[] Floats(BinaryReader r)
+    {
+        var a = new float[r.ReadInt32()];
+        Buffer.BlockCopy(r.ReadBytes(a.Length * 4), 0, a, 0, a.Length * 4);
+        return a;
+    }
+
+    static Vector3[] Vectors(float[] a)
+    {
+        var v = new Vector3[a.Length / 3];
+        for (int i = 0; i < v.Length; i++) v[i] = new Vector3(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]);
+        return v;
     }
 
     static GameObject Primitive(PrimitiveType type, Transform parent, Vector3 pos, Vector3 scale)

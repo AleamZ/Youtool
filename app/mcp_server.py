@@ -4,7 +4,7 @@ import json
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import config, db, engine
+from . import config, db, engine, gen
 from .schemas import Script, Strategy, Translation
 
 mcp = MCPServer("youtool", instructions="""Điều khiển một kênh YouTube tự vận hành. Bắt đầu bằng get_status.
@@ -26,7 +26,7 @@ def get_status(channel: int = 0) -> dict:
             "cac_kenh": db.q("SELECT id,title,language,status,follows dang_ban_dich_cua FROM channels ORDER BY id"), "chien_dich": engine.campaign(ch), **engine.context(ch), **engine.facts(ch),
             "video_dang_lam": [{**v, "thieu_ban_dich": missing(v["id"]) if v["status"] == "needs_translation" else []} for v in
                                db.q("SELECT id,title,angle,format,status,error FROM videos WHERE status NOT IN('published','cancelled') AND demo=0 AND channel_id IS ? ORDER BY publish_at LIMIT 30", engine.key(ch))],
-            "kieu_hinh": ["title", "points", "stat", "bars", "quote"] + ["blender"] * config.get("use_blender") + ["ai_video"] * config.get("use_ai_video")}
+            "kieu_hinh": ["title", "points", "stat", "bars", "quote"] + ["blender"] * config.get("use_blender") + ["ai_video"] * config.get("use_ai_video") + ["ai_image"] * config.get("use_ai_image") + ["model3d"] * bool(gen.provider())}
 
 
 def missing(vid) -> list[str]:

@@ -12,7 +12,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from . import db
 
 SECRET_KEYS = {"anthropic_key", "openai_key", "codex_key", "elevenlabs_key", "fal_key", "google_client_secret",
-               "telegram_token", "render_node_token"}
+               "telegram_token", "render_node_token", "image_key", "meshy_key", "hyper3d_key"}
 INTERNAL = {"admin_hash", "mcp_token", "session_key"}
 
 DEFAULTS = {
@@ -30,10 +30,12 @@ DEFAULTS = {
     "use_blender": True, "engine_3d": "auto", "use_ai_video": False, "fal_key": "",
     "fal_model": "fal-ai/kling-video/v3/turbo/standard/text-to-video", "ai_clips_per_video": 2,
     "render_node_url": "", "render_node_token": "",
+    "use_ai_image": False, "image_url": "https://api.openai.com/v1", "image_model": "gpt-image-2", "image_key": "", "ai_images_per_video": 6,
+    "model3d_by": "none", "meshy_model": "latest", "meshy_key": "", "hyper3d_model": "Gen-2.5-Medium", "hyper3d_key": "", "ai_models_per_video": 1,
     # YouTube
     "google_client_id": "", "google_client_secret": "", "google_client_type": "web",
     # hạn mức mỗi ngày
-    "cap_ai_calls": 60, "cap_ai_usd": 10.0, "cap_voice_chars": 30000, "cap_ai_clips": 4,
+    "cap_ai_calls": 60, "cap_ai_usd": 10.0, "cap_voice_chars": 30000, "cap_ai_clips": 4, "cap_ai_images": 30, "cap_ai_models": 3,
     # báo cáo
     "telegram_token": "", "telegram_chat": "",
     "mode_chosen": False,  # chủ kênh đã chọn duyệt tay hay tự động ở trang Bắt đầu
@@ -83,9 +85,9 @@ def put(key: str, value) -> None:
            key, json.dumps(value))
 
 
-_RANGES = {"report_hour": (0, 23), "publish_hour": (0, 23), "videos_per_week": (1, 21), "ai_clips_per_video": (0, 10),
-           "cap_ai_calls": (0, 5000), "cap_ai_usd": (0, 10000), "cap_voice_chars": (0, 10_000_000), "cap_ai_clips": (0, 500)}
-_CHOICES = {"engine_3d": ("auto", "unity", "blender"), "privacy": ("public", "unlisted", "private"), "ai_effort": ("low", "medium", "high", "xhigh", "max"),
+_RANGES = {"report_hour": (0, 23), "publish_hour": (0, 23), "videos_per_week": (1, 21), "ai_clips_per_video": (0, 10), "ai_images_per_video": (0, 20), "ai_models_per_video": (0, 5),
+           "cap_ai_calls": (0, 5000), "cap_ai_usd": (0, 10000), "cap_voice_chars": (0, 10_000_000), "cap_ai_clips": (0, 500), "cap_ai_images": (0, 1000), "cap_ai_models": (0, 100)}
+_CHOICES = {"model3d_by": ("none", "meshy", "hyper3d"), "engine_3d": ("auto", "unity", "blender"), "privacy": ("public", "unlisted", "private"), "ai_effort": ("low", "medium", "high", "xhigh", "max"),
             "ai_provider": ("none", "claude_agent", "codex", "anthropic", "openai", "mcp", "demo"),
             "claude_auth": ("plan", "key"), "codex_auth": ("plan", "key"), "google_client_type": ("web", "desktop")}
 
@@ -114,7 +116,7 @@ def validate(key: str, v):
             raise ValueError(f"{key}: chỉ nhận {', '.join(_CHOICES[key])}")
         if key == "timezone" and v not in available_timezones():
             raise ValueError("timezone: không có múi giờ này")
-        if key in ("render_node_url", "openai_base") and v and not v.startswith(("http://", "https://")):
+        if key in ("render_node_url", "openai_base", "image_url") and v and not v.startswith(("http://", "https://")):
             raise ValueError(f"{key}: phải bắt đầu bằng http:// hoặc https://")
     elif key == "languages":
         if not isinstance(v, list) or not v or any(x not in LANGS for x in v):
