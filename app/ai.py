@@ -156,7 +156,7 @@ def claude_path() -> str:
 def _explain(which: str, plan: bool, msg: str) -> str:
     name, low = {"claude": "Claude Agent", "codex": "Codex"}[which], msg.lower()
     if any(x in low for x in ("signed in", "logged in", "login", "authentication", "unauthorized", "401", "api key")):
-        return f"{name}: " + (f"chưa đăng nhập hoặc phiên đã hết hạn. Hãy chạy lệnh: python -m app.login {which}" if plan else f"API key không dùng được ({msg[:200]})")
+        return f"{name}: " + (f"chưa đăng nhập hoặc phiên đã hết hạn. Hãy đăng nhập ở mục Bộ não AI, hoặc chạy lệnh: python -m app.login {which}" if plan else f"API key không dùng được ({msg[:200]})")
     return f"{name}: {msg[:300]}"
 
 

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
+from pydantic import ValidationError
 
 from . import ai, config, db, media, studio, voice, youtube
 from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
@@ -15,6 +16,7 @@ from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
 LIVE = "('planned','needs_script','needs_translation','scripted','ready')"  # video còn trên đường tới kênh
 stop = threading.Event()
 wake = threading.Event()
+EDIT = threading.Lock()
 
 RULES = """Bạn điều hành một kênh YouTube thay cho chủ kênh. Nguyên tắc bắt buộc:
 - Mỗi video phải có góc nhìn, cấu trúc và thông tin riêng. YouTube tắt kiếm tiền các kênh sản xuất hàng loạt theo khuôn mẫu.
@@ -98,6 +100,7 @@ def goals(ch) -> list[dict]:
     return out
 
 
+CTR = "SUM(ctr*impressions)/NULLIF(SUM(CASE WHEN ctr IS NOT NULL THEN impressions END),0)"  # nhiều kênh: tính theo số lượt hiện
 GROUP = "SELECT yt_id FROM channels WHERE id=? OR follows=?"  # kênh và các kênh đăng bản dịch của nó
 
 
@@ -111,9 +114,15 @@ def progress(metric, ch):
 
 
 def performance(ch, limit=20) -> list[dict]:
-    return db.q("""SELECT v.title, v.format, o.language, s.views, s.likes, s.comments, CAST((?-o.published)/86400 AS INT) days_online
+    """Latest numbers per posted video. ctr: % of people who clicked after seeing the cover; watched: % of the video watched on average."""
+    return db.q("""SELECT v.title, v.format, o.language, s.views, s.likes, s.comments, s.impressions, s.ctr, s.avg_view, s.watch_hours,
+        ROUND(100.0*s.avg_view/o.duration) watched, CAST((?-o.published)/86400 AS INT) days_online
         FROM outputs o JOIN videos v ON v.id=o.video_id JOIN stats s ON s.scope='video' AND s.ref=o.youtube_id
         WHERE v.channel_id IS ? AND s.day=(SELECT MAX(day) FROM stats WHERE scope='video' AND ref=o.youtube_id) ORDER BY o.published DESC LIMIT ?""", time.time(), key(ch), limit)
+
+
+LEARN = ("Trong ket_qua, ctr là % người bấm khi thấy ảnh bìa (tiêu đề và ảnh bìa có hấp dẫn không), watched là % thời lượng được xem trung bình "
+         "(nội dung có giữ người không). null là chưa có số liệu, đừng suy đoán. Ít lượt hiện (impressions dưới khoảng 500) thì chưa kết luận được.\n")
 
 
 def context(ch) -> dict:
@@ -127,7 +136,7 @@ def job_strategy(cid):
     ch = channel(cid)
     demo = config.get("ai_provider") == "demo"
     s = ai.ask(Strategy, RULES, "Lập chiến lược và chiến dịch cho kênh từ mục tiêu dưới đây. Dựa vào kết quả thực tế nếu có: "
-               "giữ thứ hiệu quả, bỏ thứ không hiệu quả.\n" + data({**context(ch), "ket_qua": performance(ch)}), "chiến lược")
+               "giữ thứ hiệu quả, bỏ thứ không hiệu quả. " + LEARN + data({**context(ch), "ket_qua": performance(ch)}), "chiến lược")
     set_strategy(s, demo, ch)
 
 
@@ -179,7 +188,8 @@ def job_ideas(cid):
         return
     demo, n = config.get("ai_provider") == "demo", max(3, min(10, cfg(ch, "videos_per_week")))
     old = [v["title"] for v in db.q("SELECT title FROM videos WHERE channel_id IS ? ORDER BY id DESC LIMIT 150", key(ch))]
-    r = ai.ask(Ideas, RULES, f"Đề xuất đúng {n} ý tưởng video cho chiến dịch, bằng ngôn ngữ '{main_lang(ch)}'. Không trùng ý với video đã có.\n"
+    r = ai.ask(Ideas, RULES, f"Đề xuất đúng {n} ý tưởng video cho chiến dịch, bằng ngôn ngữ '{main_lang(ch)}'. Không trùng ý với video đã có. "
+               "Ưu tiên kiểu tiêu đề và chủ đề từng có ctr và watched cao. " + LEARN
                + data({"chien_luoc": c["strategy"], **context(ch), "video_da_co": old, "ket_qua": performance(ch)}), "ý tưởng")
     have = {t.casefold() for t in old}
     for i in r.ideas[:n]:
@@ -225,7 +235,9 @@ def job_script(vid):
         return
     try:
         facts = ai.research(f"{v['title']} ({v['angle']})")
-        base = script_prompt(v) + ("\nChỉ dùng số liệu có trong phần nghiên cứu và ghi URL vào sources.\n" + data(facts) if facts else "")
+        past = performance(channel(v["channel_id"]), 10)
+        learn = "\nRút kinh nghiệm từ các video trước khi viết tiêu đề, chữ ảnh bìa và mở đầu. " + LEARN + data({"ket_qua": past}) if past else ""
+        base = script_prompt(v) + learn + ("\nChỉ dùng số liệu có trong phần nghiên cứu và ghi URL vào sources.\n" + data(facts) if facts else "")
         s = normalize(ai.ask(Script, RULES, base, "kịch bản").model_dump())
         r = review(v, s)
         if not r.ok:
@@ -285,6 +297,14 @@ def workdir(vid, lang) -> Path:
     return db.DATA / "videos" / str(vid) / lang
 
 
+def thumb_file(vid, lang, n) -> Path:
+    return workdir(vid, lang) / f"thumb-{n}.jpg"
+
+
+def about(s: dict) -> str:
+    return s["description"] + ("\n\n" + "\n".join(s["sources"]) if s["sources"] else "")
+
+
 def job_render(vid):
     v = db.one("SELECT * FROM videos WHERE id=?", vid)
     if not v or v["status"] not in ("scripted", "needs_translation"):
@@ -312,9 +332,10 @@ def job_render(vid):
         else:
             files = media.build(s, lang, v["format"], vid, workdir(vid, lang))
             problems += media.check(files["video_path"], v["format"], lang)
-        src = "\n\n" + "\n".join(s["sources"]) if s["sources"] else ""
+        if "thumb_path" in files:
+            files["thumb_path"] = str(thumb_file(vid, lang, d.get("thumb", {}).get(lang, 1)))
         made.append(dict(video_id=vid, language=lang, kind=kind, channel_id=ch and ch["id"], status="ready", title=s["title"],
-                         description=s["description"] + src, tags=json.dumps(s["tags"], ensure_ascii=False), **files))
+                         description=about(s), tags=json.dumps(s["tags"], ensure_ascii=False), **files))
     db.run("DELETE FROM outputs WHERE video_id=? AND youtube_id IS NULL AND upload_url IS NULL", vid)
     for m in made:
         db.run(f"INSERT INTO outputs({','.join(m)}) VALUES({','.join('?' * len(m))})", *m.values())
@@ -365,18 +386,28 @@ def job_publish(oid):
     db.update("outputs", oid, extras_done=1)
 
 
+STATS = ("views", "likes", "comments", "subscribers", "impressions", "ctr", "watch_hours", "avg_view")
+
+
+def save_stats(day, scope, ref, source, s):
+    """One row a day. A later reading that misses a number keeps the earlier one of the same day."""
+    db.run(f"""INSERT INTO stats(day,scope,ref,source,{','.join(STATS)}) VALUES(?,?,?,?{',?' * len(STATS)}) ON CONFLICT(day,scope,ref)
+        DO UPDATE SET source=excluded.source,{','.join(f'{k}=COALESCE(excluded.{k},{k})' for k in STATS)}""", day, scope, ref, source, *(s.get(k) for k in STATS))
+
+
 def job_stats(_):
     day = config.today()
     for ch in db.q("SELECT * FROM channels WHERE status='ok'"):
         try:
             chrome = studio.profile_of(ch["id"])
             s, got = studio.stats(ch["id"]) if chrome else (youtube.channel_stats(ch["id"]), None)
-            db.run("INSERT OR REPLACE INTO stats(day,scope,ref,views,subscribers) VALUES(?,?,?,?,?)", day, "channel", ch["yt_id"], s["views"], s["subscribers"])
+            src = "studio" if chrome else "api"
+            save_stats(day, "channel", ch["yt_id"], src, s)
             outs = db.q("SELECT id,youtube_id FROM outputs WHERE channel_id=? AND youtube_id IS NOT NULL", ch["id"])
             got = got if chrome else youtube.video_stats(ch["id"], [o["youtube_id"] for o in outs])
             for o in outs:
                 if g := got.get(o["youtube_id"]):
-                    db.run("INSERT OR REPLACE INTO stats(day,scope,ref,views,likes,comments) VALUES(?,?,?,?,?,?)", day, "video", o["youtube_id"], g["views"], g["likes"], g["comments"])
+                    save_stats(day, "video", o["youtube_id"], src, g)
                     if not chrome:
                         db.update("outputs", o["id"], privacy=g["privacy"])
                 elif not chrome:
@@ -385,7 +416,7 @@ def job_stats(_):
             db.log(f"Chưa lấy được số liệu kênh {ch['title']}: {e}", "warn")
     # YouTube không cho giữ số liệu API quá 30 ngày nếu không làm mới
     old = (datetime.now(config.tz()) - timedelta(days=30)).strftime("%Y-%m-%d")
-    db.run("DELETE FROM stats WHERE day<?", old)
+    db.run("DELETE FROM stats WHERE source='api' AND day<?", old)
 
 
 def todo() -> list[str]:
@@ -417,7 +448,7 @@ def facts(ch) -> dict:
     days = [r["day"] for r in db.q(f"SELECT DISTINCT day FROM stats WHERE scope='channel' AND ref IN({GROUP}) ORDER BY day DESC LIMIT 2", k, k)]
 
     def total(day):
-        return db.one(f"SELECT SUM(views) views, SUM(subscribers) subscribers FROM stats WHERE scope='channel' AND ref IN({GROUP}) AND day=?", k, k, day)
+        return db.one(f"SELECT SUM(views) views, SUM(subscribers) subscribers, SUM(watch_hours) watch_hours, {CTR} ctr FROM stats WHERE scope='channel' AND ref IN({GROUP}) AND day=?", k, k, day)
     def up(k):
         return now[k] - prev[k] if now.get(k) is not None and prev.get(k) is not None else None
     now = total(days[0]) if days else {}
@@ -428,6 +459,7 @@ def facts(ch) -> dict:
         "tong_luot_xem": now.get("views"), "tong_dang_ky": now.get("subscribers"),
         "luot_xem_tang": up("views"),
         "dang_ky_tang": up("subscribers"),
+        "ctr_phan_tram": now.get("ctr") and round(now["ctr"], 2), "tong_gio_xem": now.get("watch_hours"), "gio_xem_tang": up("watch_hours"),
         "muc_tieu": [{k: g[k] for k in ("text", "metric", "target", "current", "deadline")} for g in goals(ch)],
         "video_gan_day": performance(ch, 8),
         "sap_dang": [{"title": v["title"], "luc": datetime.fromtimestamp(v["publish_at"], config.tz()).strftime("%d/%m %H:%M")} for v in
@@ -443,6 +475,10 @@ def plain_report(f) -> str:
     if f["tong_luot_xem"] is not None:
         up = lambda n: "" if n is None else f" ({n:+})"
         L.append(f"**Lượt xem:** {f['tong_luot_xem']}{up(f['luot_xem_tang'])}. **Đăng ký:** {'chưa đọc được' if f['tong_dang_ky'] is None else f['tong_dang_ky']}{up(f['dang_ky_tang'])}")
+    if f.get("ctr_phan_tram") is not None:
+        L.append(f"**Tỷ lệ bấm (CTR):** {f['ctr_phan_tram']:g}%")
+    if f.get("tong_gio_xem") is not None:
+        L.append(f"**Giờ xem:** {f['tong_gio_xem']:g}")
     L += [f"**Mục tiêu:** {g['text']}" + (f": {g['current'] or 0:g}/{g['target']:g}" if g["target"] else "") for g in f["muc_tieu"]]
     if f["sap_dang"]:
         L += ["**Sắp đăng:**"] + [f"- {x['luc']}: {x['title']}" for x in f["sap_dang"]]
@@ -456,7 +492,7 @@ def job_report(cid):
     f, body = facts(ch), ""
     try:
         body = ai.ask(ReportText, RULES, f"Viết báo cáo hằng ngày cho chủ kênh bằng {config.LANGS[config.get('report_language')]}, dưới 200 từ: kết quả, tiến độ mục tiêu, "
-                      "điều học được và việc sẽ làm tiếp. Chỉ dùng số liệu dưới đây.\n" + data(f), "báo cáo ngày").body
+                      "điều học được (so CTR và % thời lượng được xem giữa các video nếu có) và việc sẽ làm tiếp. Chỉ dùng số liệu dưới đây.\n" + data(f), "báo cáo ngày").body
     except (ai.WaitForMCP, ai.CapReached):
         pass
     except Exception as e:  # báo cáo luôn phải ra, kể cả khi AI hỏng
@@ -522,6 +558,97 @@ def posted_by_hand(vid):
     if o["kind"] == "main":
         db.update("videos", vid, status="published", error="")
     db.log(f"Chủ kênh đã đăng nốt: {o['title']}")
+
+
+EDITABLE = ("scripted", "needs_translation", "ready", "held", "failed", "demo_done")
+ON_SCREEN = ("heading", "points", "stat", "bars")
+
+
+def edit_video(vid, lang: str, new: dict) -> bool:
+    """The owner's own changes before posting. Title, description, tags and cover apply at once; True means the changed scenes are rendered again."""
+    v = db.one("SELECT * FROM videos WHERE id=?", vid)
+    d = v and db.loads(v["script"])
+    if not d or v["status"] not in EDITABLE:
+        raise ValueError("Video này không sửa được nữa")
+    main = main_lang(channel(v["channel_id"]))
+    lang = lang or main
+    old = d["main"] if lang == main else d["tr"].get(lang)
+    if not old:
+        raise ValueError("Chưa có bản ngôn ngữ này")
+    s = {**old, **{k: new[k] for k in ("title", "description", "tags", "thumbnail_text") if new.get(k) is not None}}
+    s["tags"] = [t.strip() for t in s["tags"] if t.strip()]
+    for k, name, most in (("title", "Tiêu đề", 100), ("thumbnail_text", "Chữ trên ảnh bìa", 80), ("description", "Mô tả", 4900)):
+        s[k] = s[k].strip()
+        if not s[k] and k != "description" or len(s[k]) > most:
+            raise ValueError(f"{name} cần từ 1 đến {most} ký tự")
+    if new.get("scenes") is not None:
+        if len(new["scenes"]) != len(old["scenes"]):
+            raise ValueError("Số cảnh không khớp, hãy tải lại trang")
+        s["scenes"] = [{**a, **{k: b[k] for k in ("narration", *ON_SCREEN) if k in b}} for a, b in zip(old["scenes"], new["scenes"])]
+    try:
+        s = Script.model_validate(s).model_dump()
+    except ValidationError as e:
+        raise ValueError("Kịch bản chưa hợp lệ: " + str(e.errors()[0]["msg"]).removeprefix("Value error, ")) from None
+    voiced = [i for i, (a, b) in enumerate(zip(old["scenes"], s["scenes"])) if a["narration"] != b["narration"]]
+    drawn = [i for i, (a, b) in enumerate(zip(old["scenes"], s["scenes"])) if a != b]
+    n = new.get("thumb") or d.get("thumb", {}).get(lang, 1)
+    if not 1 <= n <= media.THUMBS:
+        raise ValueError("Không có ảnh bìa này")
+    work, drafts = workdir(vid, lang), []
+    with EDIT:
+        if not drawn and (s["thumbnail_text"] != old["thumbnail_text"] or not thumb_file(vid, lang, 1).exists()) and any(work.glob("s*.clip")):
+            drafts = media.thumbnail(s["thumbnail_text"], lang, v["format"], vid, work, "moi-{}.jpg")  # vẽ trước, thay sau
+        d["main" if lang == main else "tr"] = s if lang == main else {**d["tr"], lang: s}
+        d["thumb"] = {**d.get("thumb", {}), lang: n}
+        if drawn and lang == main:
+            d["tr"] = {}  # bản dịch cũ không còn khớp lời mới
+        c = db.conn()
+        c.execute("BEGIN IMMEDIATE")  # việc đăng không chen vào giữa được
+        try:
+            if db.one("SELECT 1 FROM outputs WHERE video_id=? AND (youtube_id IS NOT NULL OR upload_url IS NOT NULL)", vid) or db.one("""SELECT 1 FROM jobs WHERE status='running'
+                    AND ((kind='render' AND ref=?) OR (kind='publish' AND ref IN(SELECT id FROM outputs WHERE video_id=?)))""", vid, vid):
+                raise ValueError("Video đang được dựng hoặc đang đăng, chưa sửa được")
+            if db.one("SELECT script FROM videos WHERE id=?", vid)["script"] != v["script"]:
+                raise ValueError("Kịch bản vừa thay đổi, hãy tải lại trang")
+            kw = {"script": json.dumps(d, ensure_ascii=False)}
+            if lang == main:
+                kw["title"] = s["title"]
+            if drawn:
+                kw.update(status="scripted", approved=0, error="")
+            db.update("videos", vid, **kw)
+            db.run("UPDATE outputs SET title=?,description=?,tags=? WHERE video_id=? AND language=?", s["title"], about(s), json.dumps(s["tags"], ensure_ascii=False), vid, lang)
+            for i, f in enumerate(drafts, 1):
+                f.replace(thumb_file(vid, lang, i))
+            if thumb_file(vid, lang, n).exists():
+                db.run("UPDATE outputs SET thumb_path=? WHERE video_id=? AND language=? AND thumb_path IS NOT NULL", str(thumb_file(vid, lang, n)), vid, lang)
+            if drawn:  # bản dựng cũ không được đăng nhầm nếu dựng lại bị lỗi
+                db.run("DELETE FROM outputs WHERE video_id=?", vid)
+            # Chỉ làm lại cảnh đã đổi, để không trả tiền giọng đọc cho phần còn nguyên
+            for i in drawn:
+                for f in [work / f"s{i:02}.mkv"] + ([work / f"a{i:02}.mp3", work / f"a{i:02}.marks"] if i in voiced else []):
+                    f.unlink(missing_ok=True)
+            if drawn and lang == main:
+                for x in (work.parent.iterdir() if work.parent.exists() else []):
+                    if x.is_dir() and x.name != main:
+                        shutil.rmtree(x, ignore_errors=True)
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+    if drawn:
+        db.log(f"Chủ kênh sửa {len(drawn)} cảnh của video #{vid}, đang dựng lại")
+        db.enqueue("render", vid)
+    return bool(drawn)
+
+
+def set_time(vid, text: str):
+    """text is the owner's local time, YYYY-MM-DDTHH:MM."""
+    try:
+        t = datetime.strptime(text[:16], "%Y-%m-%dT%H:%M").replace(tzinfo=config.tz()).timestamp()
+    except ValueError:
+        raise ValueError("Giờ đăng chưa đúng") from None
+    if not db.run("UPDATE videos SET publish_at=? WHERE id=? AND status NOT IN('published','cancelled')", t, vid):
+        raise ValueError("Video này không đổi giờ đăng được nữa")
 
 
 def cancel_video(vid):

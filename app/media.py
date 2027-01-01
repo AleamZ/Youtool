@@ -360,8 +360,8 @@ def build(script, lang, fmt, seed, work: Path) -> dict:
        "-movflags", "+faststart", work / "video.part.mp4")
     (work / "video.part.mp4").replace(out)
     (work / "video.srt").write_text(voice.srt(chunks), encoding="utf-8")
-    thumbnail(script, lang, size, pal, work)
-    return {"video_path": str(out), "srt_path": str(work / "video.srt"), "thumb_path": str(work / "thumb.jpg"), "duration": voice.duration(out)}
+    thumbs = thumbnail(script["thumbnail_text"], lang, fmt, seed, work)
+    return {"video_path": str(out), "srt_path": str(work / "video.srt"), "thumb_path": str(thumbs[0]), "duration": voice.duration(out)}
 
 
 def dub(script, lang, main_work: Path, work: Path) -> dict:
@@ -383,26 +383,66 @@ def dub(script, lang, main_work: Path, work: Path) -> dict:
     return {"audio_path": str(work / "dub.m4a"), "srt_path": str(work / "video.srt"), "duration": voice.duration(work / "dub.m4a")}
 
 
-def thumbnail(script, lang, size, pal, work: Path):
-    W, H = (1080, 1920) if size[1] > size[0] else (1280, 720)
-    U = min(W, H) / 720
-    grab = next((c for i in range(len(script["scenes"])) if (c := (work / f"s{i:02}.clip").read_text(encoding="utf-8"))), None)
-    im = Image.new("RGB", (W, H), rgb(pal[1])[:3])
-    if grab:  # lấy từ clip gốc để không dính chữ và phụ đề
-        ff("-ss", .5, "-i", grab, "-frames:v", 1, work / "grab.png")
-        g = Image.open(work / "grab.png").convert("RGB")
-        k = max(W / g.width, H / g.height)
-        g = g.resize((math.ceil(g.width * k), math.ceil(g.height * k)))
-        im.paste(g, ((W - g.width) // 2, (H - g.height) // 2))
-    shade = Image.linear_gradient("L").resize((W, H)).point(lambda v: int(v * .85))
-    im.paste(Image.new("RGB", (W, H), rgb(pal[0])[:3]), (0, 0), shade)
-    d = ImageDraw.Draw(im)
-    lines, fs = fit(script["thumbnail_text"], lang, int(150 * U), W * .88, 3)
-    y = H * .9 - fs * 1.12 * (len(lines) - 1)
-    d.rectangle((W * .06, y - fs * 1.25, W * .06 + 160 * U, y - fs * 1.25 + 14 * U), fill=rgb(pal[2])[:3])
-    for i, ln in enumerate(lines):
-        put(d, W * .06, y + i * fs * 1.12, ln, lang, fs, rgb(pal[2] if i == len(lines) - 1 else "#ffffff"), "left", stroke=int(5 * U))
-    im.save(work / "thumb.jpg", quality=90)
+THUMBS = 3
+
+
+def _still(work: Path, n: int) -> Image.Image | None:
+    """The n-th different clip of the video, without captions or text on it."""
+    clips = [c for f in sorted(work.glob("s*.clip")) if (c := f.read_text(encoding="utf-8")) and Path(c).exists()]
+    clips = list(dict.fromkeys(clips))
+    if not clips:
+        return None
+    ff("-ss", .5, "-i", clips[n % len(clips)], "-frames:v", 1, work / "grab.png")
+    return Image.open(work / "grab.png").convert("RGB")
+
+
+def _cover(im, box):
+    w, h = box[2] - box[0], box[3] - box[1]
+    k = max(w / im.width, h / im.height)
+    im = im.resize((math.ceil(im.width * k), math.ceil(im.height * k)))
+    x, y = (im.width - w) // 2, (im.height - h) // 2
+    return im.crop((x, y, x + w, y + h))
+
+
+def thumbnail(text, lang, fmt, seed, work: Path, name="thumb-{}.jpg") -> list[Path]:
+    """Three clearly different covers to choose from: text at the bottom, a solid colour panel, large centred text."""
+    W, H = (1080, 1920) if fmt == "short" else (1280, 720)
+    U, tall, out = min(W, H) / 720, H > W, []
+    for n in range(THUMBS):
+        pal = PALETTES[(seed + n) % len(PALETTES)]
+        dark, mid, bright = (rgb(p)[:3] for p in pal)
+        still = _still(work, n)
+        im = Image.new("RGB", (W, H), mid)
+        if still:
+            im.paste(_cover(still, (0, 0, W, H)))
+        d = ImageDraw.Draw(im)
+        if n == 0:
+            im.paste(Image.new("RGB", (W, H), dark), (0, 0), Image.linear_gradient("L").resize((W, H)).point(lambda v: int(v * .85)))
+            lines, fs = fit(text, lang, int(150 * U), W * .88, 3)
+            y = H * .9 - fs * 1.12 * (len(lines) - 1)
+            d.rectangle((W * .06, y - fs * 1.25, W * .06 + 160 * U, y - fs * 1.25 + 14 * U), fill=bright)
+            for i, ln in enumerate(lines):
+                put(d, W * .06, y + i * fs * 1.12, ln, lang, fs, rgb(pal[2] if i == len(lines) - 1 else "#ffffff"), "left", stroke=int(5 * U))
+        elif n == 1:
+            box = (0, int(H * .58), W, H) if tall else (0, 0, int(W * .56), H)
+            d.rectangle(box, fill=bright)
+            d.rectangle((0, box[1] - 12 * U, W, box[1]) if tall else (box[2], 0, box[2] + 12 * U, H), fill=dark)
+            lines, fs = fit(text, lang, int(150 * U), (box[2] - box[0]) * .86, 4)
+            y = (box[1] + box[3]) / 2 - fs * 1.12 * (len(lines) - 1) / 2 + fs * .35
+            for i, ln in enumerate(lines):
+                put(d, box[0] + (box[2] - box[0]) * .07, y + i * fs * 1.12, ln, lang, fs, dark, "left")
+        else:
+            im.paste(Image.new("RGB", (W, H), dark), (0, 0), Image.new("L", (W, H), 120 if still else 255))
+            edge = int(16 * U)
+            d.rectangle((edge, edge, W - edge, H - edge), outline=bright, width=edge)
+            lines, fs = fit(text, lang, int(190 * U), W * .84, 4)
+            y = H / 2 - fs * 1.12 * (len(lines) - 1) / 2 + fs * .35
+            for i, ln in enumerate(lines):
+                put(d, W / 2, y + i * fs * 1.12, ln, lang, fs, rgb("#ffffff" if i % 2 == 0 else pal[2]), stroke=int(7 * U))
+        f = work / name.format(n + 1)
+        im.save(f, quality=90, format="JPEG")
+        out.append(f)
+    return out
 
 
 def check(path, fmt, lang) -> list[str]:

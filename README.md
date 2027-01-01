@@ -17,7 +17,7 @@ Nếu mở ra internet, hãy đặt sau HTTPS (Caddy, Nginx hoặc Cloudflare Tu
 
 ## Chạy trên Windows, không cần Docker
 
-Cần Python 3.12 trở lên và ffmpeg trong PATH. Blender không bắt buộc, thiếu thì cảnh 3D được thay bằng cảnh chữ.
+Cần Python 3.12 trở lên. Các phần còn lại cài từ trang **Bắt đầu** trên web.
 
 ```powershell
 py -m venv .venv
@@ -26,7 +26,15 @@ $env:PYTHONUTF8 = "1"; $env:YOUTOOL_PASSWORD = "mật-khẩu-của-bạn"
 .venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8080
 ```
 
-Mở http://localhost:8080. Cách này để xem và thử, còn chạy 24/7 nên dùng Docker trên máy chủ.
+Mở http://localhost:8080 và làm theo trang **Bắt đầu**. Cách này để xem và thử, còn chạy 24/7 nên dùng Docker trên máy chủ.
+
+## Trang Bắt đầu
+
+Sáu bước, mỗi bước tự đánh dấu khi xong: chuẩn bị máy, bộ não AI, giọng đọc, kênh YouTube, mục tiêu, cách đăng. Trên Windows, ffmpeg, Chrome và Blender cài được bằng một nút (qua winget), và đăng nhập gói Claude hoặc ChatGPT cũng mở từ trang này. Bước cuối chọn **Tôi xem và duyệt** hoặc **AI tự đăng hết**.
+
+## Xem và sửa video trước khi đăng
+
+Ở trang **Video**, bấm **Xem và sửa**: xem video, sửa tiêu đề, mô tả, thẻ, giờ đăng, chọn một trong ba ảnh bìa, sửa chữ và lời đọc từng cảnh. Chỉ cảnh đã sửa được đọc và dựng lại. Sửa kịch bản thì video cần duyệt lại nếu bạn chọn duyệt tay, và các bản dịch được làm lại nếu sửa bản gốc.
 
 ## Thử trước, không cần key
 
@@ -49,7 +57,7 @@ Mục **Kết nối**, chọn bộ não **Chạy thử, không cần key**. Thê
 - Tới giờ đăng, cửa sổ Chrome tự mở, điền thông tin và đăng. Đừng bấm vào cửa sổ đó.
 - Google hỏi xác minh hoặc hết phiên thì YouTool dừng và báo bạn tự làm. YouTool không vượt captcha và không che giấu việc tự động.
 - Nếu một lần đăng dừng giữa chừng, video được giữ lại để bạn xem bản nháp trong Studio. YouTool không tự đăng lại để tránh đăng trùng.
-- Số liệu lấy từ trang YouTube Studio. Lượt xem kênh là tổng của các video đọc được. Phụ đề rời và tiêu đề đã dịch chưa được đưa lên theo cách này.
+- Số liệu lấy từ trang YouTube Studio, gồm lượt hiện, CTR và thời gian xem trong YouTube Analytics. Số nào không đọc được thì để trống, không đoán. AI đọc các số này trước khi lập kế hoạch và viết kịch bản. Kết nối qua API thì chưa có CTR và thời gian xem. Lượt xem kênh là tổng của các video đọc được. Phụ đề rời và tiêu đề đã dịch chưa được đưa lên theo cách này.
 - Docker và máy chủ không màn hình chưa dùng được cách này.
 - **Rủi ro:** điều khoản YouTube không cho truy cập tự động khi chưa được YouTube đồng ý bằng văn bản. Kênh có thể bị hạn chế. Bạn tự quyết định.
 - YouTube đổi giao diện Studio thì sửa bảng `S` ở đầu `app/studio.py`.
@@ -133,7 +141,7 @@ YouTube tắt kiếm tiền với nội dung sản xuất hàng loạt theo khu�
 
 ## Dữ liệu
 
-Tất cả nằm trong ổ `youtool-data`. Khóa và quyền đăng nhập được mã hóa bằng `secret.key` cùng ổ, nên hãy giữ kín bản sao lưu. Số liệu YouTube tự xóa sau 30 ngày.
+Tất cả nằm trong ổ `youtool-data`. Khóa và quyền đăng nhập được mã hóa bằng `secret.key` cùng ổ, nên hãy giữ kín bản sao lưu. Số liệu lấy qua API của YouTube tự xóa sau 30 ngày, số liệu đọc từ Studio được giữ lại để xem xu hướng.
 
 ## Kiểm thử
 

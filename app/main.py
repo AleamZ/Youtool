@@ -4,6 +4,7 @@ import hmac
 import os
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -12,7 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import ai, config, db, engine, mcp_server, studio, voice, youtube
+from . import ai, config, db, engine, mcp_server, media, studio, tools, voice, youtube
 
 STATIC = Path(__file__).with_name("static")
 mcp_app = None
@@ -23,6 +24,7 @@ async def lifespan(_):
     global mcp_app
     mcp_app = mcp_server.asgi()
     config.bootstrap()
+    tools.refresh_path()
     threads = engine.start() if os.environ.get("YOUTOOL_ENGINE", "1") == "1" else []
     async with mcp_server.mcp.session_manager.run():
         yield
@@ -114,9 +116,10 @@ def state(channel: int = 0):
         o.srt_path IS NOT NULL srt, o.thumb_path IS NOT NULL thumb,(SELECT views FROM stats WHERE scope='video' AND ref=o.youtube_id ORDER BY day DESC LIMIT 1) views FROM outputs o ORDER BY o.kind='dub',o.kind='channel',o.id""")
     for v in vids:
         v["outputs"] = [o for o in outs if o["video_id"] == v["id"]]
-    return {"paused": config.get("paused"), "todo": engine.todo(), "channel": k, "goals": engine.goals(ch), "campaign": engine.campaign(ch), "videos": vids,
+    goals = engine.goals(ch)
+    return {"paused": config.get("paused"), "setup": tools.setup(bool(goals)), "results": engine.performance(ch, 30), "todo": engine.todo(), "channel": k, "goals": goals, "campaign": engine.campaign(ch), "videos": vids,
             "chrome": studio.status, "found": [{k: f[k] for k in ("yt_id", "title", "label")} for f in studio.found()], "channels": db.q("SELECT id,title,yt_id,language,follows,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id"),
-            "stats": db.q(f"SELECT day,SUM(views) views,SUM(subscribers) subscribers FROM stats WHERE scope='channel' AND ref IN({engine.GROUP}) GROUP BY day ORDER BY day", k, k),
+            "stats": db.q(f"SELECT day,SUM(views) views,SUM(subscribers) subscribers,SUM(watch_hours) watch_hours,{engine.CTR} ctr FROM stats WHERE scope='channel' AND ref IN({engine.GROUP}) GROUP BY day ORDER BY day", k, k),
             "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),
             "events": db.q("SELECT ts,level,text FROM events ORDER BY id DESC LIMIT 80"), "reports": db.q("SELECT day,body FROM reports WHERE channel_id=? ORDER BY day DESC LIMIT 30", k or 0),
             "usage": {p: ai.used(p) for p in ("ai", "voice", "clip")}, "settings": {**config.public(), **{x: engine.cfg(ch, x) for x in config.CHANNEL_KEYS}}, "langs": config.LANGS, "redirect_uri": youtube.redirect_uri(),
@@ -125,7 +128,34 @@ def state(channel: int = 0):
 
 @web.get("/api/video/{vid}", dependencies=OWNER)
 def video(vid: int):
-    return mcp_server.get_video(vid)
+    v = mcp_server.get_video(vid)
+    v["main"] = engine.main_lang(engine.channel(v["channel_id"]))
+    v["gio_dang"] = v["publish_at"] and datetime.fromtimestamp(v["publish_at"], config.tz()).strftime("%Y-%m-%dT%H:%M")
+    v["editable"] = v["status"] in engine.EDITABLE and not any(o["youtube_id"] for o in v["outputs"])
+    v["files"] = {o["language"]: {"id": o["id"], "video": bool(o["video_path"] and Path(o["video_path"]).exists()), "kind": o["kind"],
+                                  "thumbs": [n for n in range(1, media.THUMBS + 1) if engine.thumb_file(vid, o["language"], n).exists()]}
+                  for o in db.q("SELECT * FROM outputs WHERE video_id=?", vid)}
+    return v
+
+
+class Edit(BaseModel):
+    language: str = ""
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | None = None
+    thumbnail_text: str | None = None
+    thumb: int | None = None
+    scenes: list[dict] | None = None
+    publish_at: str | None = None
+
+
+@web.put("/api/video/{vid}", dependencies=OWNER)
+def video_edit(vid: int, b: Edit):
+    again = engine.edit_video(vid, b.language, b.model_dump(exclude={"language", "publish_at"}))
+    if b.publish_at:
+        engine.set_time(vid, b.publish_at)
+    engine.kick()
+    return {"rendering": again}
 
 
 @web.post("/api/settings", dependencies=OWNER)
@@ -202,7 +232,35 @@ def run_now(kind: str, channel: int = 0):
 
 @web.post("/api/ai/test", dependencies=OWNER)
 def ai_test():
-    return {"text": ai.test()}
+    mark, text = tools.ai_mark(), ai.test()
+    config.put("ai_ok", mark)
+    return {"text": text}
+
+
+@web.get("/api/ai/login/{which}", dependencies=OWNER)
+def ai_login_state(which: str):
+    return {"ok": tools.signed_in(which)}
+
+
+@web.post("/api/ai/login/{which}", dependencies=OWNER)
+def ai_login(which: str):
+    tools.login(which)
+    return {"ok": True}
+
+
+@web.post("/api/tools/{tool}", dependencies=OWNER)
+def tool_install(tool: str):
+    tools.install(tool) if tool != "check" else tools.refresh_path()
+    return {"ok": True}
+
+
+@web.post("/api/voices/test", dependencies=OWNER)
+def voice_test():
+    mark, n = tools.voice_mark(), len(voice.list_voices())
+    if not n:
+        raise ValueError("Tài khoản ElevenLabs chưa có giọng nào. Hãy thêm một giọng vào My Voices.")
+    config.put("voice_ok", mark)
+    return {"text": f"Kết nối tốt, tài khoản có {n} giọng"}
 
 
 @web.get("/api/voices", dependencies=OWNER)
@@ -219,12 +277,15 @@ FILES = {"video": ("video_path", "video/mp4", "mp4"), "audio": ("audio_path", "a
 
 
 @web.get("/files/{oid}/{what}", dependencies=OWNER)
-def files(oid: int, what: str, dl: int = 0):
+def files(oid: int, what: str, dl: int = 0, n: int = 0):
     o = db.one("SELECT * FROM outputs WHERE id=?", oid)
-    if not o or what not in FILES or not o[FILES[what][0]] or not Path(o[FILES[what][0]]).exists():
+    path = o and what in FILES and o[FILES[what][0]]
+    if path and what == "thumb" and n:
+        path = str(engine.thumb_file(o["video_id"], o["language"], n))
+    if not path or not Path(path).exists():
         raise HTTPException(404, "File không còn trên máy chủ")
-    col, mime, ext = FILES[what]
-    return FileResponse(o[col], media_type=mime, filename=f"video{o['video_id']}-{o['language']}.{ext}" if dl else None)
+    _, mime, ext = FILES[what]
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": "no-cache"}, filename=f"video{o['video_id']}-{o['language']}.{ext}" if dl else None)
 
 
 # ---- kết nối YouTube ------------------------------------------------------

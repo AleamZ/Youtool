@@ -49,7 +49,15 @@ S = {
     "row": "ytcp-video-row",
     "next_page": "#navigate-after",
     "subscribers": ".metric-value-big",
+    "explore_row": "yta-explore-table-row",
 }
+# Bảng "Chế độ nâng cao" của YouTube Analytics: mỗi dòng một video, dòng ALL là cả kênh, số liệu từ trước đến nay
+EXPLORE = ("/analytics/tab-content/period-lifetime/explore?entity_type=CHANNEL&entity_id={cid}&time_period=lifetime&explore_type=TABLE_AND_CHART"
+           "&metric=EXTERNAL_VIEWS&granularity=DAY&t_metrics=EXTERNAL_VIEWS&t_metrics=EXTERNAL_WATCH_TIME&t_metrics=AVERAGE_WATCH_TIME"
+           "&t_metrics=VIDEO_THUMBNAIL_IMPRESSIONS&t_metrics=VIDEO_THUMBNAIL_IMPRESSIONS_VTR&dimension=VIDEO&o_column=EXTERNAL_VIEWS"
+           "&o_direction=ANALYTICS_ORDER_DIRECTION_DESC")
+ROWS = """rows => rows.map(r => r.row).filter(r => r && r.dimensionCell && r.metricCells)
+    .map(r => [String(r.dimensionCell.id), Object.fromEntries([...r.metricCells].map(c => [c.metric, String(c.absoluteValue ?? '')]))])"""
 ID = re.compile(r"(?:youtu\.be/|/shorts/|[?&]v=|/video/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
 
 
@@ -527,6 +535,47 @@ def count(cell: str) -> int | None:
     return None
 
 
+def decimal(s: str) -> float | None:
+    """'1,234.5' and '1.234,5'. One or two digits after the last separator are decimals; three are a thousands group."""
+    s = re.sub(r"[\s\u00a0\u202f]", "", s)
+    if m := re.fullmatch(r"(\d{1,3}(?:[.,]\d{3})*|\d+)[.,](\d{1,2})", s):
+        return float(re.sub(r"\D", "", m[1]) + "." + m[2])
+    return number(s)
+
+
+def percent(s: str) -> float | None:
+    """Only a value written as a percentage counts, so a bare number in another unit is never taken for one."""
+    n = decimal(s.replace("%", "", 1)) if s.count("%") == 1 else None
+    return n if n is not None and n <= 100 else None
+
+
+def seconds(s: str) -> int | None:
+    """'0:42' or '1:02:03'."""
+    if not re.fullmatch(r"(\d+:)?\d{1,2}:\d{2}", s.strip()):
+        return None
+    n = 0
+    for p in s.strip().split(":"):
+        n = n * 60 + int(p)
+    return n
+
+
+def reach(b, cid: str) -> dict[str, dict]:
+    """Impressions, click rate and watch time per video id, and for the whole channel under 'ALL'. Anything unreadable stays None."""
+    b.page.goto(f"{STUDIO}/channel/{cid}" + EXPLORE.format(cid=cid), wait_until="domcontentloaded", timeout=60_000)
+    rows, got, end = b.page.locator(S["explore_row"]), [], time.time() + STEP / 2
+    while time.time() < end:
+        b.guard()
+        now = rows.evaluate_all(ROWS)
+        if now and now == got:  # bảng đã đứng yên
+            break
+        got = now
+        b.page.wait_for_timeout(1000)
+    if f"/channel/{cid}" not in b.page.url:
+        raise YTError("Chrome không còn ở đúng kênh")
+    return {k: {"impressions": number(m.get("VIDEO_THUMBNAIL_IMPRESSIONS", "")), "ctr": percent(m.get("VIDEO_THUMBNAIL_IMPRESSIONS_VTR", "")),
+                "watch_hours": decimal(m.get("EXTERNAL_WATCH_TIME", "")), "avg_view": seconds(m.get("AVERAGE_WATCH_TIME", ""))} for k, m in got}
+
+
 def stats(cid: int) -> tuple[dict, dict[str, dict]]:
     """Subscribers from the dashboard, and views, likes and comments from the content list, as the owner sees them."""
     with use(cid) as b:
@@ -565,7 +614,18 @@ def stats(cid: int) -> tuple[dict, dict[str, dict]]:
         seen = [v["views"] for v in vids.values() if v["views"] is not None]
         if subs is None and not seen:
             raise YTError("Không đọc được số liệu trong YouTube Studio." + b.snap())
-        return {"views": sum(seen) if seen else (None if listed else 0), "subscribers": subs}, vids
+        try:
+            more = reach(b, re.search(r"UC[\w-]+", root)[0])
+        except NeedLogin:
+            raise
+        except Exception as e:  # phần này hỏng thì vẫn giữ số liệu đã đọc được
+            more = {}
+            db.log(f"Không mở được YouTube Analytics: {type(e).__name__}", "warn")
+        if vids and not any(v is not None for m in more.values() for v in m.values()):
+            db.log("Chưa đọc được CTR và thời gian xem trong YouTube Analytics. Kênh mới thường chưa có số liệu này.", "warn")
+        for k, v in vids.items():
+            v.update(more.get(k, {}))
+        return {"views": sum(seen) if seen else (None if listed else 0), "subscribers": subs, **more.get("ALL", {})}, vids
 
 
 def forget(name: str) -> None:

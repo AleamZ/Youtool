@@ -36,6 +36,7 @@ DEFAULTS = {
     "cap_ai_calls": 60, "cap_ai_usd": 10.0, "cap_voice_chars": 30000, "cap_ai_clips": 4,
     # báo cáo
     "telegram_token": "", "telegram_chat": "",
+    "mode_chosen": False,  # chủ kênh đã chọn duyệt tay hay tự động ở trang Bắt đầu
 }
 
 CHANNEL_KEYS = ("niche", "forbidden", "videos_per_week", "publish_hour", "languages")  # mỗi kênh có thể đặt riêng

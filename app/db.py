@@ -46,7 +46,11 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts REAL NOT NULL, leve
 CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, ts REAL NOT NULL, day TEXT NOT NULL,
   provider TEXT NOT NULL, units REAL NOT NULL, usd REAL NOT NULL, note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS stats(day TEXT NOT NULL, scope TEXT NOT NULL, ref TEXT NOT NULL,
-  views INTEGER, likes INTEGER, comments INTEGER, subscribers INTEGER, PRIMARY KEY(day, scope, ref));
+  views INTEGER, likes INTEGER, comments INTEGER, subscribers INTEGER,
+  impressions INTEGER, ctr REAL,            -- lượt hiện ảnh bìa và % người bấm
+  watch_hours REAL, avg_view REAL,          -- tổng giờ xem và số giây xem trung bình
+  source TEXT NOT NULL DEFAULT 'api',       -- api | studio
+  PRIMARY KEY(day, scope, ref));
 CREATE TABLE IF NOT EXISTS reports(day TEXT NOT NULL, body TEXT NOT NULL, facts TEXT NOT NULL, created REAL NOT NULL,
   channel_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day, channel_id));
 """
@@ -58,7 +62,7 @@ _migrating = threading.Lock()
 def _migrate(c: sqlite3.Connection) -> None:
     """Bring a database from before channels had campaigns of their own up to date."""
     cols = lambda t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")}
-    if "follows" in cols("channels") and "channel_id" in cols("reports"):
+    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats"):
         return
     c.execute("BEGIN IMMEDIATE")
     try:
@@ -74,6 +78,11 @@ def _migrate(c: sqlite3.Connection) -> None:
             c.execute("CREATE TABLE reports(day TEXT NOT NULL, body TEXT NOT NULL, facts TEXT NOT NULL, created REAL NOT NULL, channel_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day, channel_id))")
             c.execute("INSERT INTO reports SELECT day,body,facts,created,0 FROM reports_old")
             c.execute("DROP TABLE reports_old")
+        if "source" not in cols("stats"):
+            for k in ("impressions INTEGER", "ctr REAL", "watch_hours REAL", "avg_view REAL", "source TEXT NOT NULL DEFAULT 'api'"):
+                c.execute(f"ALTER TABLE stats ADD COLUMN {k}")
+            c.execute("""UPDATE stats SET source='studio' WHERE ref IN(SELECT yt_id FROM channels WHERE token LIKE 'chrome:%')
+                OR ref IN(SELECT youtube_id FROM outputs WHERE channel_id IN(SELECT id FROM channels WHERE token LIKE 'chrome:%'))""")
         c.execute("COMMIT")
     except BaseException:
         c.execute("ROLLBACK")

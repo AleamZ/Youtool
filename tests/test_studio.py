@@ -33,6 +33,11 @@ async function done(){if(mode=='warn'){document.body.insertAdjacentHTML('beforee
 ROWS = """<ytcp-video-row style="display:block"><a href="/video/VID/edit">x</a><div class=tablecell-views>1,234</div><div class=tablecell-comments>5</div><div class=tablecell-likes><div>98.5%</div><div>12 likes</div></div></ytcp-video-row>"""
 
 
+EXPLORED = """<yta-explore-table-row></yta-explore-table-row><yta-explore-table-row></yta-explore-table-row><script>
+const c=(w,a,i,r)=>[["EXTERNAL_VIEWS","9"],["EXTERNAL_WATCH_TIME",w],["AVERAGE_WATCH_TIME",a],["VIDEO_THUMBNAIL_IMPRESSIONS",i],["VIDEO_THUMBNAIL_IMPRESSIONS_VTR",r]].map(([metric,absoluteValue])=>({metric,absoluteValue}));
+const r=document.querySelectorAll("yta-explore-table-row");r[0].row={dimensionCell:{id:"ALL"},metricCells:c("1,234.5","0:50","20,000","4.5%")};r[1].row={dimensionCell:{id:"VID"},metricCells:c("12,5","1:02","10.000","6,1 %")}</script>"""
+
+
 class Studio(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -57,6 +62,7 @@ class Studio(BaseHTTPRequestHandler):
         elif mode.get("m") == "verify": body = "<ytcp-auth-confirmation-dialog>Verify it's you</ytcp-auth-confirmation-dialog>"
         elif path.endswith("/videos/upload") and "d=ud" in self.path: body = DIALOG.replace("VID\"", VID + '"').replace("MODE", mode.get("m", ""))
         elif path.endswith("/videos/upload"): body = ROWS.replace("VID", VID)
+        elif path.endswith("/explore"): body = EXPLORED.replace('"VID"', f'"{VID}"') if mode.get("explore") else "empty"
         elif path.endswith("/videos/short"): body = "empty"
         else: body = f"<div id=entity-name>{dict(mode.get('accounts', [])).get(me, 'Kênh Chrome')}</div><div class=metric-value-big>1.050</div>"
         b = ("<meta charset=utf-8>" + body).encode()
@@ -128,7 +134,7 @@ def test_sign_in_window_connects_the_channel(chrome, monkeypatch):
     assert (ch["yt_id"], ch["title"], ch["token"], ch["is_main"]) == (UC, "Kênh Chrome", "chrome:p1", 1) and not studio.LOCK.locked()
 
 
-def test_post_and_stats(chrome):
+def test_post_and_stats(chrome, monkeypatch):
     cid = sign_in(); vid = video(cid, realistic=True)
     assert publish()["status"] == "done"
     o = db.one("SELECT * FROM outputs")
@@ -137,10 +143,20 @@ def test_post_and_stats(chrome):
     assert len(seen) == 1 and seen[0]["title"] == "Tiêu đề ‹hay›" and seen[0]["desc"] == "Dòng 1\nDòng 2"
     assert seen[0]["picked"] == ["VIDEO_MADE_FOR_KIDS_NOT_MFK", "VIDEO_HAS_ALTERED_CONTENT_YES", "PUBLIC"]
     assert seen[0]["thumb"] == 1 and seen[0]["file"] == 1000 and seen[0]["tags"].startswith("một,hai")
+    db.update("outputs", o["id"], duration=124); mode["explore"] = 1
     engine.job_stats(None)
+    assert db.one("SELECT watch_hours,ctr,impressions,source FROM stats WHERE scope='channel'") == {"watch_hours": 1234.5, "ctr": 4.5, "impressions": 20000, "source": "studio"}
+    p = engine.performance(engine.channel())[0]
+    assert (p["impressions"], p["ctr"], p["avg_view"], p["watched"], p["watch_hours"]) == (10000, 6.1, 62, 50, 12.5)
+    mode.pop("explore"); engine.job_stats(None)  # lần sau không đọc được thì giữ số đã có, và nói ra
+    assert engine.performance(engine.channel())[0]["ctr"] == 6.1 and db.one("SELECT 1 FROM events WHERE text LIKE 'Chưa đọc được CTR%'")
+    assert engine.facts(engine.channel())["ctr_phan_tram"] == 4.5
     assert db.one("SELECT views,subscribers FROM stats WHERE scope='channel'") == {"views": 1234, "subscribers": 1050}
     assert db.one("SELECT views,likes,comments FROM stats WHERE scope='video'") == {"views": 1234, "likes": 12, "comments": 5}
-    engine.plain_report(engine.facts(engine.channel()))
+    assert "CTR" in engine.plain_report(engine.facts(engine.channel()))
+    for src in ("studio", "api"): engine.save_stats("2020-01-01", "video", src, src, {"views": 1})
+    monkeypatch.setattr(studio, "stats", lambda c: ({"views": 1}, {})); engine.job_stats(None)
+    assert [r["ref"] for r in db.q("SELECT ref FROM stats WHERE day='2020-01-01'")] == ["studio"]
 
 
 @pytest.mark.parametrize("m", ["stuck", "warn"])
@@ -197,3 +213,6 @@ def test_one_account_many_channels(chrome, monkeypatch):
 def test_numbers():
     assert [studio.count(x) for x in ("98.5%\n1,012 likes", "1.2K", "1,2 N lượt", "–", "7")] == [1012, None, None, None, 7]
     assert [studio.number(x) for x in ("1,234", "1.234.567", "0", "1.2K", "–", "12.5")] == [1234, 1234567, 0, None, None, None]
+    assert [studio.decimal(x) for x in ("1,234.5", "1.234,5", "0.3", "1,234", "x")] == [1234.5, 1234.5, .3, 1234, None]
+    assert [studio.percent(x) for x in ("4.5%", "4,5 %", "4.5", "0.045", "–", "100%")] == [4.5, 4.5, None, None, None, 100]
+    assert [studio.seconds(x) for x in ("0:42", "1:02:03", "42", "–")] == [42, 3723, None, None]
