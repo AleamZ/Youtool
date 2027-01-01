@@ -176,6 +176,8 @@ def _back(shot: Path) -> Path:
 def _drop(pid, xid):
     _shot(pid, xid).unlink(missing_ok=True)
     _back(_shot(pid, xid)).unlink(missing_ok=True)
+    for f in _shot(pid, xid).parent.glob(f"{int(xid)}-mat-*"):
+        f.unlink(missing_ok=True)
 
 
 def _pair(shot: Path) -> Image.Image:
@@ -481,8 +483,23 @@ def shoot(f, rows):
         db.run("UPDATE files SET state=?" + (",what=?" if "what" in kw and not x["edited"] else "") + " WHERE id=?", kw["state"], *([kw["what"]] if "what" in kw and not x["edited"] else []), x["id"])
 
 
+def sides_path(x, i) -> Path:
+    return _shot(x["project_id"], x["id"]).with_name(f"{x['id']}-mat-{int(x['mtime'])}-{x['size']}-{int(i)}.jpg")
+
+
+def sides_size(x) -> list[float] | None:
+    f = sides_path(x, 0).with_suffix(".json")
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() and all(sides_path(x, i).exists() for i in range(4)) else None
+
+
 def sides(x) -> tuple[list[Image.Image], list[float]]:
-    """A model seen straight on from four sides, and its width, height and depth."""
+    """A model seen straight on from four sides, and its width, height and depth. Kept until the file changes."""
+    if size := sides_size(x):
+        got = []
+        for i in range(4):
+            with Image.open(sides_path(x, i)) as im:
+                got.append(im.convert("RGB"))
+        return got, size
     if not shutil.which("blender"):
         raise ValueError("Cần Blender để xem nhân vật của game")
     f, out = db.one("SELECT * FROM folders WHERE id=?", x["folder_id"]), db.DATA / "tam-blender" / f"rig-{x['id']}.json"
@@ -497,7 +514,13 @@ def sides(x) -> tuple[list[Image.Image], list[float]]:
         for p in pics:
             with Image.open(p) as im:
                 got.append(im.convert("RGB"))
-        return got, json.loads(out.read_text(encoding="utf-8"))["size"]
+        size = json.loads(out.read_text(encoding="utf-8"))["size"]
+        for old in sides_path(x, 0).parent.glob(f"{x['id']}-mat-*"):
+            old.unlink(missing_ok=True)
+        for i, im in enumerate(got):
+            im.save(sides_path(x, i), quality=92)
+        sides_path(x, 0).with_suffix(".json").write_text(json.dumps(size), encoding="utf-8")
+        return got, size
     finally:
         for p in (out, err, *pics):
             p.unlink(missing_ok=True)
@@ -815,7 +838,7 @@ def _models(f) -> bool:
         s = got.get(n)
         db.update("files", n, state="done")
         if s:
-            db.update("files", n, role=s.role)
+            db.run("UPDATE files SET role=? WHERE id=? AND (edited=0 OR role='')", s.role, n)  # chủ kênh đã nói là nhân vật thì giữ
             db.run("UPDATE files SET name=?,what=?,use=? WHERE id=? AND edited=0", s.name[:100], s.what[:400], s.use, n)  # tên chủ kênh tự đặt thì giữ
         shot = _shot(f["project_id"], n)
         if s and s.right and _back(shot).exists():  # từ đây hình chính là mặt trước, và model được xoay lại khi vào cảnh

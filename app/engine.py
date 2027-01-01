@@ -752,8 +752,9 @@ def save_report(body, f, ch):
 
 
 def job_cleanup(_):
-    from . import local, project
+    from . import cast, local, project
     project.sweep()
+    cast.sweep()
     local.sweep()
     for v in db.q("SELECT v.id, MAX(o.published) p, MIN(o.extras_done) e FROM videos v JOIN outputs o ON o.video_id=v.id AND o.kind!='dub' WHERE v.status='published' GROUP BY v.id"):
         root = db.DATA / "videos" / str(v["id"])

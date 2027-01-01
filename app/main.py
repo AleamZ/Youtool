@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import ai, chat, config, db, engine, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube
+from . import ai, cast, chat, config, db, engine, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube
 
 STATIC = Path(__file__).with_name("static")
 mcp_app = None
@@ -359,6 +359,65 @@ class ModelName(BaseModel):
 @web.put("/api/projects/{pid}/models/{xid}", dependencies=OWNER)
 def model_rename(pid: int, xid: int, b: ModelName):
     local.rename(pid, xid, b.name, b.what)
+    return {"ok": True}
+
+
+# ---- nhân vật và quay thử ----------------------------------------------------
+def _sent(f: Path, age=0):
+    if not f.exists():
+        raise HTTPException(404)
+    return FileResponse(f, headers={"Cache-Control": f"private, max-age={age}" if age else "no-cache"})
+
+
+@web.get("/api/projects/{pid}/cast", dependencies=OWNER)
+def cast_list(pid: int):
+    return cast.public(pid)
+
+
+@web.post("/api/projects/{pid}/take", dependencies=OWNER)
+def cast_take(pid: int, b: cast.Take):
+    cast.shoot(pid, b)
+    return {"ok": True}
+
+
+@web.get("/api/projects/{pid}/take/{at}", dependencies=OWNER)
+def cast_clip(pid: int, at: int):
+    return _sent(cast.clip(pid, at), 86400)
+
+
+@web.get("/api/projects/{pid}/sample/{name}", dependencies=OWNER)
+def cast_sample(pid: int, name: str):
+    return _sent(cast.sample(pid, name), 86400)
+
+
+@web.get("/api/projects/{pid}/cast/{xid}/side/{i}", dependencies=OWNER)
+def cast_side(pid: int, xid: int, i: int):
+    return _sent(cast.side(pid, xid, i), 86400)
+
+
+@web.put("/api/projects/{pid}/cast/{xid}/shape", dependencies=OWNER)
+def cast_shape(pid: int, xid: int, b: cast.Body):
+    cast.shape(pid, xid, b)
+    return {"ok": True}
+
+
+@web.put("/api/projects/{pid}/cast/{xid}/voice", dependencies=OWNER)
+def cast_voice(pid: int, xid: int, b: cast.Sound):
+    cast.set_voice(pid, xid, b)
+    return {"ok": True}
+
+
+@web.post("/api/projects/{pid}/cast/{xid}/say", dependencies=OWNER)
+def cast_say(pid: int, xid: int, b: cast.Sound):
+    return {"file": cast.say(pid, xid, b)}
+
+
+@web.post("/api/projects/{pid}/cast/{xid}/{act}", dependencies=OWNER)
+def cast_do(pid: int, xid: int, act: str):
+    do = {"add": lambda: cast.mark(pid, xid, True), "drop": lambda: cast.mark(pid, xid, False), "look": lambda: cast.look(pid, xid), "read": lambda: cast.read(pid, xid)}.get(act)
+    if not do:
+        raise HTTPException(404)
+    do()
     return {"ok": True}
 
 

@@ -61,13 +61,13 @@ def casting(script, lang, pid=None) -> dict:
     p = db.one("SELECT settings FROM projects WHERE id=?", pid) if pid else None
     known = (db.loads(p["settings"], {}) if p else {}).get("giong", {}).get(lang, {})
     try:
-        have = [v for v in list_voices() if v["id"] != teller]
+        have, seen = [v for v in list_voices() if v["id"] != teller], True
     except (VoiceError, httpx.HTTPError):  # khoá chỉ được đọc, không được xem danh sách giọng
-        have = []
+        have, seen = [], False
     out, new = {}, {}
     for name, a in roles.items():
         kind, was = a.get("voice") if a.get("voice") in KINDS else "woman", known.get(str(a["model"]))
-        if was and (was["id"] == teller or any(v["id"] == was["id"] for v in have)):
+        if was and (not seen or was["id"] == teller or any(v["id"] == was["id"] for v in have)):
             out[name] = was
             continue
         sex, age, pitch = KINDS[kind]

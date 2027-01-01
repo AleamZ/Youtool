@@ -213,13 +213,13 @@ def plain_rig(size=(1, 1, 1)) -> dict:
     return {"front": 0, "body": "other", "waist": .4, "neck": .6, "neckX": 0.0, "head": .2, "eyes": [], "mouth": [], "size": list(size)}
 
 
-def rig(pid, xid) -> dict:
+def rig(pid, xid, again=False) -> dict:
     """Where the waist, neck and eyes of a character are. The AI reads them once from straight-on pictures with a ruler on them."""
     from . import engine, local
     x = db.one("SELECT * FROM files WHERE id=? AND project_id=? AND kind='model'", xid, pid)
     if not x:
         raise ValueError(f"Dự án không có mô hình m{xid}")
-    if "mouth" in (old := db.loads(x["rig"], {})):  # bản đọc trước đây chưa có miệng thì đọc lại
+    if "mouth" in (old := db.loads(x["rig"], {})) and not again:  # bản đọc trước đây chưa có miệng thì đọc lại
         return old
     shots, size = local.sides(x)
     tmp = db.DATA / "tam-anh"
