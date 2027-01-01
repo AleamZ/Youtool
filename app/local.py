@@ -190,6 +190,10 @@ def _walk(root: Path):
                 return
 
 
+def _day(x) -> str:
+    return time.strftime("%d/%m/%Y", time.localtime(x["mtime"]))
+
+
 def _dir(rel: str) -> str:
     return rel.rsplit("/", 1)[0] if "/" in rel else ""
 
@@ -526,7 +530,7 @@ def _ask_pictures(pid, groups, want, note) -> dict:
 def _choose(f) -> bool:
     """Decide what in a new folder is worth reading. Names and counts go to the AI, nothing else."""
     fid, known = f["id"], db.loads(f["settings"], {})
-    new = db.q("SELECT id,rel,kind,size FROM files WHERE folder_id=? AND state='new' ORDER BY rel", fid)
+    new = db.q("SELECT id,rel,kind,size,mtime FROM files WHERE folder_id=? AND state='new' ORDER BY rel", fid)
     if not new:
         return False
     put = lambda ids, state: [db.update("files", i, state=state) for i in ids]
@@ -552,7 +556,7 @@ def _choose(f) -> bool:
         mods.setdefault(_dir(x["rel"]), []).append(x)
     eg = lambda xs: ", ".join(_stem(x["rel"]) for x in xs[::max(1, len(xs) // 6)][:6])
     pd, md = list(pics)[:400], list(mods)[:200]
-    lst = lambda xs: [f"{x['id']}: {x['rel']} ({x['size'] // 1024 + 1} KB)" for x in xs]
+    lst = lambda xs: [f"{x['id']}: {x['rel']} ({x['size'] // 1024 + 1} KB, sửa {_day(x)})" for x in xs]
     r = ai.ask(Pick, engine.RULES, "Chủ kênh cho bạn đọc thư mục của sản phẩm trên máy họ. Từ danh sách tên file, chọn thứ giúp bạn hiểu sản phẩm và làm video về nó:\n"
                "- docs: tài liệu về cách chơi, nhân vật, câu chuyện, tính năng, tối đa 30. Bỏ số liệu đo, file dịch, hướng dẫn kỹ thuật, tài liệu của gói bên thứ ba.\n"
                "- code: tối đa 8 file có vẻ chứa bảng tên, lời giới thiệu nhân vật, vật phẩm, màn chơi. Bỏ mã xử lý thông thường.\n"
@@ -601,15 +605,15 @@ def _docs(f) -> bool:
     if not batch:
         return False
     r = ai.ask(DocNotes, engine.RULES, "Đọc các file dưới đây của chủ kênh và ghi lại điều cần biết để làm video về sản phẩm: cách chơi, nhân vật và vật phẩm (tên đúng như trong file, kèm tên file mô hình nếu có), "
-               "câu chuyện, điểm hấp dẫn, từ dùng trong game. Mỗi file một ghi chú. Tách rõ điều ĐÃ CÓ trong sản phẩm với điều MỚI DỰ ĐỊNH hoặc chưa rõ. "
+               "câu chuyện, điểm hấp dẫn, từ dùng trong game. Mỗi file một ghi chú. Các file trái nhau thì file mới hơn, hoặc file tự ghi là bản hiện hành, mới đúng; ghi chú của file cũ phải mở đầu bằng 'Bản cũ:' và chỉ nêu điều còn đúng. Tách rõ điều ĐÃ CÓ trong sản phẩm với điều MỚI DỰ ĐỊNH hoặc chưa rõ. "
                "Không chép số liệu kinh doanh, lương, khóa, địa chỉ máy chủ hay thông tin cá nhân.\n"
-               + engine.data([{"file": x["id"], "ten": x["rel"], "noi_dung": t} for x, t in batch]), "đọc tài liệu")
+               + engine.data([{"file": x["id"], "ten": x["rel"], "ngay_sua": _day(x), "noi_dung": t} for x, t in batch]), "đọc tài liệu")
     got = {n.file: clean(n.text).strip() for n in r.notes}
     for x, _ in batch:
         t, nid = got.get(x["id"], ""), x["note_id"]
         if t:
             try:
-                nid = phases.save_note(pid, f"Tài liệu: {x['rel'].rsplit('/', 1)[-1]}", t[:phases.NOTE], nid, "file")
+                nid = phases.save_note(pid, f"Tài liệu: {x['rel'].rsplit('/', 1)[-1]} ({_day(x)})", t[:phases.NOTE], nid, "file")
             except ValueError as e:  # đã đủ số ghi chú
                 db.log(f"Không lưu thêm được ghi chú từ tài liệu: {e}", "warn")
         db.update("files", x["id"], state="done", note_id=nid, what=t.split("\n")[0][:300])
@@ -688,7 +692,7 @@ def _media(f) -> bool:
             continue
         got = _ask_pictures(f["project_id"], [(cells, {"cols": 6, "size": (250, 250)} if kind == "image" else {"cols": 2, "size": (750, 250)})],
                             ("Mỗi ô là một ảnh lấy từ thư mục của sản phẩm." if kind == "image" else "Mỗi ô là ba khung hình của một clip, theo thứ tự thời gian.")
-                            + " Nói rõ đó là hình chụp thật trong game, tranh ý tưởng, hay hình thử nghiệm. use từ 3 trở lên chỉ dành cho hình đẹp, rõ, cho người xem thấy sản phẩm thật; hình thử nghiệm, có lưới đo, có chữ gỡ lỗi hoặc mảnh giao diện rời thì 0-1.", "xem ảnh" if kind == "image" else "xem clip")
+                            + " So với kiến thức dự án: hình là của sản phẩm khác hoặc trò chơi khác thì nói rõ trong what và use là 0. Nói rõ đó là hình chụp thật trong game, tranh ý tưởng, hay hình thử nghiệm. use từ 3 trở lên chỉ dành cho hình đẹp, rõ, cho người xem thấy sản phẩm thật; hình thử nghiệm, có lưới đo, có chữ gỡ lỗi hoặc mảnh giao diện rời thì 0-1.", "xem ảnh" if kind == "image" else "xem clip")
         for i, x in rows.items():
             s = got.get(i)
             if s:

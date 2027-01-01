@@ -218,7 +218,7 @@ def assets(pid) -> list[dict]:
 
 
 ABOUT = ("Đây là dự án cho một sản phẩm của chủ kênh, mô tả trong du_an. Mọi nội dung phải giúp người xem biết, hiểu và muốn thử sản phẩm đó, nhưng vẫn đáng xem với người chưa biết nó. "
-         "Chỉ nói tính năng, giá, ngày ra mắt có trong mo_ta, kien_thuc từ chủ kênh hoặc có nguồn; thiếu thì bỏ qua, không đoán. kien_thuc từ tài liệu nội bộ là thật nhưng không phải để công bố hết: chỉ nói điều đã có trong sản phẩm, không hé lộ kế hoạch, số liệu kinh doanh hay chi tiết kỹ thuật. kien_thuc do AI nghiên cứu chỉ để định hướng, dữ kiện trong đó phải có URL mới được dùng.\n")
+         "Chỉ nói tính năng, giá, ngày ra mắt có trong mo_ta, kien_thuc từ chủ kênh hoặc có nguồn; thiếu thì bỏ qua, không đoán. kien_thuc từ tài liệu nội bộ là thật nhưng không phải để công bố hết: chỉ nói điều đã có trong sản phẩm, không hé lộ kế hoạch, giá dự kiến, số liệu kinh doanh hay chi tiết kỹ thuật; hai tài liệu trái nhau thì theo bản có ngày mới hơn. kien_thuc do AI nghiên cứu chỉ để định hướng, dữ kiện trong đó phải có URL mới được dùng.\n")
 
 
 # ---- các bước công việc ---------------------------------------------------
