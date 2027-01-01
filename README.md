@@ -56,6 +56,9 @@ Sáu bước, mỗi bước tự đánh dấu khi xong: chuẩn bị máy, bộ 
 
 Mỗi sản phẩm (ví dụ một game) là một dự án, gồm mô tả, khán giả, liên kết, logo, ảnh chụp, clip, mục tiêu, lịch đăng và chiến lược riêng. Nhiều dự án có thể chung một kênh, hoặc mỗi dự án một kênh.
 
+- Mở dự án là một khung làm việc: cột chính để ra lệnh cho AI, bên phải là Kế hoạch, Tư liệu, Kiến thức, Video và Thiết lập. Mỗi dự án có cuộc trò chuyện riêng.
+- Kế hoạch chia thành các phase nhỏ, mỗi phase có các bước: video (YouTool tự làm và đăng), nghiên cứu (AI làm, kết quả lưu vào Kiến thức) và việc của bạn. Phase này xong thì phase sau tự chạy; việc của bạn không chặn video. Xong hết thì AI lập tiếp theo mục tiêu.
+- Kiến thức là những gì AI đọc trước khi lập kế hoạch và viết kịch bản: bạn gõ, thêm từ file .txt, .md, hoặc bảo AI ghi nhớ.
 - AI chỉ nói về sản phẩm theo mô tả bạn ghi, và dùng ảnh, clip thật của dự án làm hình cho video. Ghi chú từng file, kèm giây (`0:40 đánh trùm`), để AI chọn đúng đoạn. Clip ngang được đặt vừa khung dọc của Shorts.
 - Logo hiện ở góc video và ảnh bìa. Liên kết tự thêm vào mô tả video.
 - Các dự án chung kênh được xếp giờ đăng cách nhau ít nhất 3 giờ. Ngôn ngữ đặt theo kênh.

@@ -30,7 +30,7 @@ def say(world, brain, web, monkeypatch):
             m = web.get("/api/chat").json()[-1]
             if m["state"] != "working": return m
             time.sleep(.05)
-    go.prompts = prompts
+    go.prompts = prompts; go.turns = lambda ts: (turns.__setitem__(slice(None), ts), prompts.clear())
     return go
 
 

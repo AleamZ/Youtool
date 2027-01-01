@@ -1,5 +1,5 @@
 """Offline sample brain, so the whole pipeline can be tried with no keys. Demo videos are never uploaded."""
-from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
+from .schemas import Ideas, Knowledge, Plan, ReportText, Review, Script, Strategy, Translation
 
 
 def _scene(narration, visual, heading, **kw):
@@ -29,6 +29,16 @@ def answer(schema, prompt):
                    bars=[dict(label="Đỏ", value=1), dict(label="Lục", value=2.4), dict(label="Lam", value=4.4)]),
             _scene("Vì vậy ánh sáng xanh đến mắt ta từ mọi hướng.", "points", "Ghi nhớ",
                    points=["Bước sóng ngắn", "Tán xạ mạnh", "Đến từ mọi hướng"])])
+    elif schema is Plan:
+        d = dict(phases=[dict(name="Làm quen", goal="Đăng video đầu tiên", steps=[
+            dict(kind="ai", title="Tìm hiểu người chơi", detail="Họ thích gì, hỏi gì", format=""),
+            dict(kind="user", title="Quay 3 clip gameplay", detail="Mỗi clip 30 giây", format=""),
+            dict(kind="video", title="Game này chơi thế nào?", detail="Giới thiệu nhanh", format="short")]),
+            dict(name="Đi sâu", goal="Hai video hướng dẫn", steps=[
+                dict(kind="video", title="Ba mẹo cho người mới", detail="Dễ làm theo", format="long"),
+                dict(kind="video", title="Lỗi người mới hay gặp", detail="Kèm cách sửa", format="short")])])
+    elif schema is Knowledge:
+        d = dict(summary="Người chơi thích màn ngắn.", text="Kết quả mẫu của chế độ thử.")
     elif schema is Translation:
         d = dict(title="Why is the sky blue?", description="Sample video.", tags=["science"], thumbnail_text="Why blue?", scenes=[
             dict(narration="The sky is not blue in the way you think.", heading="Why is the sky blue?", points=[], stat="", bar_labels=[]),

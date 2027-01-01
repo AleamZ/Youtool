@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import config, db, engine, media
+from . import config, db, engine, media, phases
 
 KINDS = {"image": (".png", ".jpg", ".jpeg", ".webp"), "clip": (".mp4", ".mov", ".mkv", ".webm", ".avi")}
 BIG = {"logo": 20 << 20, "image": 40 << 20, "clip": 4 << 30}
@@ -77,6 +77,7 @@ def set_status(pid, status: str):
         for v in db.q("SELECT id FROM videos WHERE project_id=? AND status NOT IN('published','cancelled','demo_done')", pid):
             if not engine.busy(v["id"]):
                 engine.cancel_video(v["id"])
+        phases.drop_open(pid)
     if p["status"] == "closed" and (not p["channel_id"] or not db.one("SELECT 1 FROM channels WHERE id=? AND follows IS NULL", p["channel_id"])):
         db.update("projects", pid, channel_id=engine.key(engine.channel()))
     db.update("projects", pid, status=status)
@@ -181,6 +182,7 @@ def public() -> list[dict]:
         row["files"] = db.q("SELECT id,kind,name,note,width,height,duration FROM assets WHERE project_id=? ORDER BY id", p["id"])
         row["published"] = engine.progress("videos", d)
         row["next"] = db.one(f"SELECT COUNT(*) n, MIN(publish_at) at FROM videos WHERE status IN {engine.LIVE} AND {engine.mine(d)}")
+        row["phases"], row["notes"] = phases.public(p["id"]), phases.notes(p["id"])
         if p["status"] != "closed":
             own = db.loads(p["settings"], {})
             row |= {"goals": engine.goals(d), "campaign": engine.campaign(d), "settings": {k: own.get(k, "") if k in ("niche", "forbidden") else engine.cfg(d, k) for k in KEYS}}

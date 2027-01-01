@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from . import ai, config, db, engine, mcp_server, project
+from . import ai, config, db, engine, mcp_server, phases, project
 from .schemas import M
 
 ROUNDS = 4
@@ -25,19 +25,28 @@ HELP = {
     "goal_add": "thêm mục tiêu: id = số dự án hoặc 0, text, key = subscribers/views/videos hoặc rỗng, value = con số cần đạt hoặc rỗng",
     "goal_close": "kết thúc mục tiêu: id",
     "setting": f"đổi cài đặt: id = số dự án hoặc 0 (niche, forbidden, videos_per_week, publish_hour đặt riêng được cho dự án), key thuộc {', '.join(sorted(SETTINGS))}; value là JSON",
+    "plan": "lập kế hoạch mới theo phase cho dự án, thay các phase chưa xong: text = yêu cầu đầy đủ của chủ kênh (rỗng nếu không có)",
+    "phase_add": "thêm phase vào cuối kế hoạch: title, text = mốc cần đạt",
+    "phase_start": "cho phase đang chờ chạy ngay: id = số phase",
+    "phase_drop": "bỏ phase: id = số phase",
+    "step_add": "thêm bước: id = số phase, title, text = chi tiết, key = video/ai/user, format long/short nếu là video",
+    "step_done": "đánh dấu xong một bước loại user khi chủ kênh nói đã làm: id = số bước",
+    "step_drop": "bỏ bước: id = số bước",
+    "note_save": "ghi kiến thức chủ kênh vừa cho biết về sản phẩm: id = số ghi chú cần thay hoặc 0 để tạo mới, title, text = toàn bộ nội dung",
     "strategy": "lập lại chiến lược: id = số dự án hoặc 0, các video chưa viết kịch bản bị hủy",
     "report": "viết báo cáo ngay", "stats": "lấy số liệu mới ngay",
     "pause": "tạm dừng mọi việc", "start": "chạy tiếp",
 }
 NAMES = {"project_add": "Tạo dự án", "video_add": "Thêm video", "video_read": "Đọc video", "video_rewrite": "Sửa kịch bản", "video_title": "Đổi tiêu đề", "video_time": "Đổi giờ đăng",
          "video_approve": "Duyệt đăng video", "video_cancel": "Hủy video", "goal_add": "Thêm mục tiêu", "goal_close": "Kết thúc mục tiêu", "setting": "Đổi cài đặt",
-         "strategy": "Lập lại chiến lược", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
+         "strategy": "Lập lại chiến lược", "plan": "Lập kế hoạch", "phase_add": "Thêm phase", "phase_start": "Chạy phase", "phase_drop": "Bỏ phase", "step_add": "Thêm bước",
+         "step_done": "Xong bước", "step_drop": "Bỏ bước", "note_save": "Ghi kiến thức", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
 
 
 class Action(M):
     do: Literal["project_add", "video_add", "video_read", "video_rewrite", "video_title", "video_time", "video_approve", "video_cancel", "goal_add", "goal_close", "setting",
-                "strategy", "report", "stats", "pause", "start"]
-    id: int = Field(description="Số của video, mục tiêu hoặc dự án; 0 nếu không dùng")
+                "strategy", "plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_done", "step_drop", "note_save", "report", "stats", "pause", "start"]
+    id: int = Field(description="Số của video, mục tiêu, dự án, phase, bước hoặc ghi chú, tùy việc; 0 nếu không dùng")
     title: str = Field(description="'' nếu không dùng")
     text: str = Field(description="'' nếu không dùng")
     key: str = Field(description="'' nếu không dùng")
@@ -58,16 +67,32 @@ Chủ kênh đang nhắn trực tiếp cho bạn trong khung chat. Trả lời b
 - Việc ngoài danh sách (khóa API, đăng nhập, hạn mức chi tiêu, cài phần mềm) thì nói họ làm ở trang Cài đặt.
 Các việc làm được:
 """ + "\n".join(f"- {k}: {v}" for k, v in HELP.items())
+INSIDE = {"plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_done", "step_drop", "note_save"}  # chỉ dùng khi đang mở một dự án
+OWN = {"video_add", "goal_add", "setting", "strategy", "plan", "phase_add"}  # id là số dự án
+PROJECT = """
+Chủ kênh đang ở trong dự án '{}'. Mọi lệnh là về dự án này, trừ khi họ nói khác.
+- Bạn biết du_an (mô tả, tư liệu, kiến thức) và ke_hoach (phase, bước, đang tới đâu). Trả lời dựa vào đó, nêu đúng tình trạng thật.
+- Họ muốn có kế hoạch hoặc đổi cả kế hoạch thì dùng plan. Chỉ sửa vài chỗ thì dùng phase_ và step_.
+- Họ cho biết thông tin mới về sản phẩm thì lưu bằng note_save, không thêm điều họ không nói.
+- Thiếu thông tin quan trọng để làm tốt thì hỏi, tối đa ba câu một lượt.
+"""
 
 
 def _risky(a: dict) -> bool:
     """Steps that put something on YouTube without review or can't be taken back get one button press from the owner."""
-    return a["do"] in ("video_approve", "video_cancel", "strategy") or (a["do"] == "setting" and a["key"] == "require_approval" and a["value"].strip().lower() != "true") or (
+    if a["do"] == "plan":
+        return phases.has_open(a["id"])
+    return a["do"] in ("video_approve", "video_cancel", "strategy", "phase_drop", "step_drop") or (a["do"] == "setting" and a["key"] == "require_approval" and a["value"].strip().lower() != "true") or (
         a["do"] == "setting" and a["key"] == "privacy" and "public" in a["value"])
 
 
 def label(a: dict) -> str:
-    v = a["id"] and a["do"].startswith("video_") and db.one("SELECT title FROM videos WHERE id=?", a["id"])
+    v = a["id"] and a["do"].startswith("video_") and a["do"] != "video_add" and db.one("SELECT title FROM videos WHERE id=?", a["id"])
+    if a["do"] in ("phase_start", "phase_drop", "step_done", "step_drop"):
+        r = db.one(f"SELECT {'name' if a['do'].startswith('phase') else 'title'} t FROM {a['do'].split('_')[0]}s WHERE id=?", a["id"])
+        return f"{NAMES[a['do']]}: {r['t'] if r else a['id']}"[:150]
+    if a["do"] == "plan":
+        return "Thay các phase chưa xong bằng kế hoạch mới" if _risky(a) else "Lập kế hoạch"
     if a["do"] == "setting" and _risky(a):
         return "Đăng video ở chế độ công khai" if a["key"] == "privacy" else "Cho AI tự đăng, không chờ bạn duyệt"
     about = f"#{a['id']} {v['title']}" if v else f"{a['key']} = {a['value']}" if a["do"] == "setting" else a["title"] or a["text"]
@@ -75,9 +100,9 @@ def label(a: dict) -> str:
 
 
 def _mine(table: str, id_: int, ch) -> dict:
-    r = db.one(f"SELECT * FROM {table} WHERE id=? AND channel_id IS ?", id_, engine.key(ch))
+    r = db.one(f"SELECT * FROM {table} WHERE id=? AND {engine.mine(ch if engine.proj(ch) else engine.everything(ch))}", id_)
     if not r:
-        raise ValueError("Kênh này không có mục đó")
+        raise ValueError("Dự án này không có mục đó" if engine.proj(ch) else "Kênh này không có mục đó")
     return r
 
 
@@ -86,6 +111,20 @@ def perform(a: dict, ch) -> str:
     do, n, cid = a["do"], a["id"], engine.key(ch) or 0
     if do.startswith("video_") and do != "video_add":
         v = _mine("videos", n, ch)
+    if do in INSIDE:
+        if not engine.proj(ch):
+            raise ValueError("Hãy mở dự án ở trang Dự án rồi ra lệnh trong khung chat ở đó")
+        pid = engine.pkey(engine.must_desk(cid, engine.pkey(ch)))
+        if do == "plan":
+            return f"Kế hoạch mới có {phases.make(ch, a['text'] or a['title'])} phase, xem ở mục Kế hoạch" + (". YouTool đang tạm dừng nên chưa chạy" if config.get("paused") else "")
+        if do == "phase_add":
+            return f"Đã thêm phase #{phases.add_phase(pid, a['title'], a['text'])}"
+        if do == "step_add":
+            return f"Đã thêm bước #{phases.add_step(pid, n, a['key'] or 'video', a['title'], a['text'], a['format'])}"
+        if do == "note_save":
+            return f"Đã lưu vào kiến thức dự án, ghi chú #{phases.save_note(pid, a['title'], a['text'], n or None)}"
+        {"phase_start": phases.start_phase, "phase_drop": phases.drop_phase, "step_done": phases.finish_step, "step_drop": phases.drop_step}[do](pid, n)
+        return {"phase_start": "Phase đã bắt đầu", "phase_drop": "Đã bỏ phần chưa làm của phase", "step_done": "Đã đánh dấu xong", "step_drop": "Đã bỏ bước"}[do]
     if do == "project_add":
         return f"Đã tạo dự án #{project.create(a['title'], a['text'], '', a['value'], cid, a['key'])}. Thêm logo, ảnh và clip ở trang Dự án"
     if do == "video_add":
@@ -150,11 +189,12 @@ def _safe(a: dict, ch) -> dict:
 
 
 def _context(ch) -> dict:
-    cid = engine.key(ch) or 0
-    return {"bay_gio": f"{datetime.now(config.tz()):%Y-%m-%d %H:%M}, ngày thứ {datetime.now(config.tz()).isoweekday()} trong tuần (1 là thứ Hai)", **mcp_server.get_status(cid),
-            "muc_tieu": [{k: g[k] for k in ("id", "text", "metric", "target", "current", "deadline", "project_id")} for g in engine.goals(engine.everything(ch))],
+    cid, pid = engine.key(ch) or 0, engine.pkey(ch) or 0
+    scope = ch if pid else engine.everything(ch)
+    return {"bay_gio": f"{datetime.now(config.tz()):%Y-%m-%d %H:%M}, ngày thứ {datetime.now(config.tz()).isoweekday()} trong tuần (1 là thứ Hai)", **mcp_server.get_status(cid, pid),
+            "muc_tieu": [{k: g[k] for k in ("id", "text", "metric", "target", "current", "deadline", "project_id")} for g in engine.goals(scope)],
             "lich": [{**v, "publish_at": v["publish_at"] and datetime.fromtimestamp(v["publish_at"], config.tz()).strftime("%Y-%m-%d %H:%M")} for v in
-                     db.q("SELECT id,title,status,approved,publish_at,project_id FROM videos WHERE status!='cancelled' AND channel_id IS ? ORDER BY id DESC LIMIT 40", engine.key(ch))],
+                     db.q(f"SELECT id,title,status,approved,publish_at,project_id FROM videos WHERE status!='cancelled' AND {engine.mine(scope)} ORDER BY id DESC LIMIT 40")],
             "cai_dat": {k: engine.cfg(ch, k) for k in sorted(SETTINGS)}}
 
 
@@ -163,21 +203,30 @@ def answer(mid: int, ch) -> None:
     done: list[dict] = []
     try:
         past = [{"ai": r["role"], "noi": r["text"][:1500], "da_lam": [f"{x['label']}: {x['state']}" for x in db.loads(r["actions"], [])]} for r in
-                db.q("SELECT * FROM chat WHERE channel_id=? AND id<? ORDER BY id DESC LIMIT 13", engine.key(ch) or 0, mid)][::-1]
+                db.q(f"SELECT * FROM chat WHERE {_where(ch)} AND id<? ORDER BY id DESC LIMIT 13", mid)][::-1]
         order = past.pop()["noi"] if past else ""
-        text = ""
+        text, pid = "", engine.pkey(ch)
+        system = SYSTEM + (PROJECT.format(engine.proj(ch)["name"]) if pid else "")
         for n in range(ROUNDS):
             prompt = f"{data_of(_context(ch), past)}\nTin nhắn mới của chủ kênh:\n{order}"
             if done:
                 prompt += ("\nBạn đã làm các việc sau cho tin nhắn này. Đừng làm lại. Xong rồi thì trả lời với actions = [].\n"
                            + engine.data([{k: x[k] for k in ("do", "id", "label", "state", "result")} for x in done]))
-            t = ai.ask(Turn, SYSTEM, prompt, "chat")
+            t = ai.ask(Turn, system, prompt, "chat")
             text = t.reply.strip()
-            acts = [a for a in (x.model_dump() for x in t.actions[:10]) if not any(all(d[k] == a[k] for k in a) for d in done)]
+            raw = [x.model_dump() for x in t.actions[:10]]
+            for a in raw:
+                if pid and a["do"] in OWN:
+                    a["id"] = pid
+            acts = [a for a in raw if not any(all(d[k] == a[k] for k in a) for d in done)]
             if not acts:
                 break
             for a in acts:
-                done.append({**a, "label": label(a), "state": "pending", "result": "Chờ chủ kênh bấm xác nhận trong khung chat"} if _risky(a) else _safe(a, ch))
+                risky = _risky(a)
+                done.append({**a, "label": label(a), "state": "pending" if risky else "running", "result": "Chờ chủ kênh bấm xác nhận trong khung chat" if risky else ""})
+                if not risky:
+                    db.update("chat", mid, actions=json.dumps(done, ensure_ascii=False))  # chủ kênh thấy đang làm việc gì
+                    done[-1] = _safe(a, ch)
                 db.update("chat", mid, actions=json.dumps(done, ensure_ascii=False))
             if n == ROUNDS - 1:
                 text = "Tôi đã làm những việc dưới đây." if all(x["state"] == "done" for x in done) else "Kết quả từng việc ở dưới đây."
@@ -193,8 +242,12 @@ def data_of(status: dict, past: list) -> str:
     return "Tình trạng kênh:\n" + engine.data(status) + "\nCác tin nhắn trước:\n" + engine.data(past)
 
 
-def send(text: str, cid: int = 0) -> int:
-    text, ch = text.strip(), engine.must_channel(cid)
+def _where(ch) -> str:
+    return f"project_id={int(engine.pkey(ch))}" if engine.pkey(ch) else f"project_id IS NULL AND channel_id={int(engine.key(ch) or 0)}"
+
+
+def send(text: str, cid: int = 0, pid: int = 0) -> int:
+    text, ch = text.strip(), engine.must_desk(cid, pid)
     if not text or len(text) > 4000:
         raise ValueError("Tin nhắn cần từ 1 đến 4000 ký tự")
     p = config.get("ai_provider")
@@ -205,8 +258,8 @@ def send(text: str, cid: int = 0) -> int:
         if db.one("SELECT 1 FROM chat WHERE state='working'"):
             raise ValueError("AI đang trả lời tin nhắn trước, hãy đợi một chút")
         now = time.time()
-        db.run("INSERT INTO chat(ts,channel_id,role,text) VALUES(?,?,'user',?)", now, key, text)
-        mid = db.run("INSERT INTO chat(ts,channel_id,role,text,state) VALUES(?,?,'ai','','working')", now, key)
+        db.run("INSERT INTO chat(ts,channel_id,project_id,role,text) VALUES(?,?,?,'user',?)", now, key, engine.pkey(ch), text)
+        mid = db.run("INSERT INTO chat(ts,channel_id,project_id,role,text,state) VALUES(?,?,?,'ai','','working')", now, key, engine.pkey(ch))
     threading.Thread(target=answer, args=(mid, ch), daemon=True).start()
     return mid
 
@@ -222,13 +275,29 @@ def confirm(mid: int, n: int, yes: bool) -> None:
         if not 0 <= n < len(acts) or acts[n]["state"] != "pending":
             raise ValueError("Việc này không còn chờ xác nhận")
         a = {k: acts[n][k] for k in Action.model_fields}
-        acts[n] = _safe(a, engine.channel(r["channel_id"])) if yes else {**acts[n], "state": "dismissed", "result": "Bạn đã bỏ qua"}
+        if yes and a["do"] == "plan":  # AI cần vài phút, không giữ trang chờ
+            acts[n] = {**acts[n], "state": "running", "result": ""}
+            db.update("chat", mid, actions=json.dumps(acts, ensure_ascii=False))
+            threading.Thread(target=_later, args=(mid, n, a, engine.desk(r["channel_id"], r["project_id"])), daemon=True).start()
+            return
+        acts[n] = _safe(a, engine.desk(r["channel_id"], r["project_id"])) if yes else {**acts[n], "state": "dismissed", "result": "Bạn đã bỏ qua"}
         db.update("chat", mid, actions=json.dumps(acts, ensure_ascii=False))
     engine.kick()
 
 
-def messages(cid: int = 0) -> list[dict]:
-    rows = db.q("SELECT id,ts,role,text,actions,state FROM chat WHERE channel_id=? ORDER BY id DESC LIMIT 60", engine.key(engine.channel(cid)) or 0)[::-1]
+def _later(mid, n, a, ch):
+    done = _safe(a, ch)
+    with _lock:
+        r = db.one("SELECT actions FROM chat WHERE id=?", mid)
+        if r:
+            acts = db.loads(r["actions"], [])
+            acts[n] = done
+            db.update("chat", mid, actions=json.dumps(acts, ensure_ascii=False))
+    engine.kick()
+
+
+def messages(cid: int = 0, pid: int = 0) -> list[dict]:
+    rows = db.q(f"SELECT id,ts,role,text,actions,state FROM chat WHERE {_where(engine.desk(cid, pid))} ORDER BY id DESC LIMIT 60")[::-1]
     for r in rows:
         r["actions"] = [{k: a[k] for k in ("label", "state", "result")} | {"n": i} for i, a in enumerate(db.loads(r["actions"], [])) if a["do"] != "video_read"]
     return rows
@@ -236,3 +305,4 @@ def messages(cid: int = 0) -> list[dict]:
 
 def recover() -> None:
     db.run("UPDATE chat SET state='error', text='YouTool khởi động lại giữa chừng. Hãy gửi lại tin nhắn.' WHERE state='working'")
+    db.run("""UPDATE chat SET actions=replace(actions,'"state": "running", "result": ""','"state": "failed", "result": "Bị ngắt giữa chừng"') WHERE actions LIKE '%"state": "running"%'""")

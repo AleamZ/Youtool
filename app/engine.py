@@ -204,9 +204,11 @@ def context(ch) -> dict:
 
 def product(p) -> dict:
     """What the AI may know about a project."""
+    from . import phases
     return {"ten": p["name"], "mo_ta": p["brief"], "khan_gia": p["audience"], "lien_ket": p["links"].split(),
             "tu_lieu": [{"so": a["id"], "loai": {"image": "ảnh", "clip": "clip"}[a["kind"]], "ten": a["name"], "noi_dung": a["note"],
-                         **({"dai_giay": round(a["duration"])} if a["duration"] else {})} for a in assets(p["id"])]}
+                         **({"dai_giay": round(a["duration"])} if a["duration"] else {})} for a in assets(p["id"])],
+            "kien_thuc": phases.knowledge(p["id"])}
 
 
 def assets(pid) -> list[dict]:
@@ -214,7 +216,7 @@ def assets(pid) -> list[dict]:
 
 
 ABOUT = ("Đây là dự án cho một sản phẩm của chủ kênh, mô tả trong du_an. Mọi nội dung phải giúp người xem biết, hiểu và muốn thử sản phẩm đó, nhưng vẫn đáng xem với người chưa biết nó. "
-         "Chỉ nói tính năng, giá, ngày ra mắt có trong du_an hoặc có nguồn; thiếu thì bỏ qua, không đoán.\n")
+         "Chỉ nói tính năng, giá, ngày ra mắt có trong mo_ta, kien_thuc từ chủ kênh hoặc có nguồn; thiếu thì bỏ qua, không đoán. kien_thuc do AI nghiên cứu chỉ để định hướng, dữ kiện trong đó phải có URL mới được dùng.\n")
 
 
 # ---- các bước công việc ---------------------------------------------------
@@ -222,6 +224,18 @@ def job_project_strategy(pid):
     p = db.one("SELECT * FROM projects WHERE id=?", pid)
     if p and p["status"] == "active":
         make_strategy(desk(pid=pid))
+
+
+def job_project_plan(pid):
+    from . import phases
+    d = desk(pid=pid)
+    if d.project and d.project["status"] == "active" and not phases.has_open(pid):
+        phases.make(d)
+
+
+def job_project_step(sid):
+    from . import phases
+    phases.run_step(sid)
 
 
 def job_strategy(cid):
@@ -242,6 +256,9 @@ def make_strategy(ch):
 def set_strategy(s: Strategy, demo, ch) -> int:
     db.run("UPDATE campaigns SET status='archived' WHERE status='active' AND " + mine(ch))
     db.run("UPDATE videos SET status='cancelled' WHERE status IN('planned','needs_script') AND " + mine(ch))
+    if proj(ch):
+        from . import phases
+        phases.drop_open(pkey(ch))  # kế hoạch cũ theo chiến lược cũ
     cid = db.insert("campaigns", channel_id=key(ch), project_id=pkey(ch), name=s.name, strategy=json.dumps({**s.model_dump(), "demo": demo}, ensure_ascii=False))
     db.log(f"Đã lập chiến dịch{at(ch)}: {s.name}")
     if not proj(ch):  # dự án không đổi phần giới thiệu của kênh
@@ -559,6 +576,7 @@ def todo() -> list[str]:
 
 def todos() -> list[dict]:
     """The same list with the dashboard page where each item is done."""
+    from . import phases
     t = []
 
     def add(text, go):
@@ -568,8 +586,10 @@ def todos() -> list[dict]:
         add("Chọn bộ não AI", "caidat-nao")
     for ch in owners():
         for d in desks(ch):  # kênh chỉ làm dự án thì không cần mục tiêu chung
-            if (d.project or not projects(ch)) and not db.one("SELECT 1 FROM goals WHERE status='active' AND " + mine(d)):
-                add(f"Đặt ít nhất một mục tiêu{at(d)}", f"duan-{pkey(d) or 0}")
+            if (d.project or not projects(ch)) and not (d.project and phases.has_open(pkey(d))) and not db.one("SELECT 1 FROM goals WHERE status='active' AND " + mine(d)):
+                add(f"Đặt ít nhất một mục tiêu{at(d)}", f"duan-{pkey(d)}-caidat" if d.project else "duan-0")
+            for x in phases.waiting(pkey(d)) if d.project else []:
+                add(f"{d.project['name']}: {x}", f"duan-{pkey(d)}")
     if not config.get("elevenlabs_key") and config.get("ai_provider") != "demo":
         add("Nhập ElevenLabs API key để có giọng đọc", "caidat-hinh-giong")
     if not db.one("SELECT 1 FROM channels") and config.get("ai_provider") != "demo":
@@ -882,19 +902,25 @@ def tick():
 
 def plan(ch, provider, now):
     """One plan's own cycle, for a project or for the channel's own content: strategy, ideas and scripts."""
-    job = strategy_job(ch)
+    from . import phases
+    job, planned = strategy_job(ch), proj(ch) and phases.has_open(pkey(ch))
     gs = db.q("SELECT created FROM goals WHERE status='active' AND " + mine(ch))
     c = campaign(ch)
     if c and c["strategy"].get("demo") and provider != "demo":
         db.update("campaigns", c["id"], status="archived")
         db.run("UPDATE videos SET status='cancelled' WHERE demo=1 AND status IN('planned','scripted') AND " + mine(ch))
-        c = None
+        if proj(ch):
+            phases.drop_open(pkey(ch))
+        c, planned = None, False
     if gs and provider not in ("none", "mcp"):
-        failed = db.one("SELECT 1 FROM jobs WHERE ((kind=? AND ref IS ?) OR (kind='ideas' AND ref IS ?)) AND status='failed' AND updated>?", *job, c and c["id"], now - 6 * 3600)
-        if failed:
-            pass  # đã thử nhiều lần, nghỉ 6 giờ rồi thử lại
+        failed = db.one("SELECT 1 FROM jobs WHERE ((kind=? AND ref IS ?) OR (kind='ideas' AND ref IS ?) OR (kind='project_plan' AND ref IS ?)) AND status='failed' AND updated>?", *job, c and c["id"], pkey(ch), now - 6 * 3600)
+        if failed or planned:
+            pass  # đã thử nhiều lần, nghỉ 6 giờ rồi thử lại; dự án đang có kế hoạch thì làm hết rồi mới tính tiếp
         elif not c or c["created"] < max(g["created"] for g in gs) or c["created"] < now - 28 * 86400:
             db.enqueue(*job)
+        elif proj(ch):
+            if provider != "demo" or not db.one("SELECT 1 FROM phases WHERE project_id=?", pkey(ch)):
+                db.enqueue("project_plan", pkey(ch))
         elif provider == "demo":
             if not db.one("SELECT 1 FROM videos WHERE demo=1 AND campaign_id=?", c["id"]):
                 db.enqueue("ideas", c["id"])
@@ -904,6 +930,8 @@ def plan(ch, provider, now):
                 config.put(f"last_ideas:{c['id']}", now)
                 db.enqueue("ideas", c["id"])
 
+    if proj(ch):
+        phases.advance(ch, provider)
     waiting = db.one("SELECT COUNT(*) n FROM videos WHERE status IN('ready','scripted') AND demo=0 AND " + mine(ch))["n"]
     limit = 5 if ch else 2  # chưa có kênh thì không tiêu tiền dựng thêm
     if provider == "demo":
@@ -975,6 +1003,8 @@ def execute(j):
             db.run("UPDATE jobs SET status='failed', error=?, updated=? WHERE id=?", msg[:500], now(), j["id"])
             if j["kind"] in ("script", "render"):
                 db.update("videos", j["ref"], status="failed", error=msg[:500])
+            elif j["kind"] == "project_step":
+                db.run("UPDATE steps SET status='failed', result=? WHERE id=? AND status='running'", msg[:300], j["ref"])
             elif j["kind"] == "publish":  # nhường chỗ cho video sau, chờ chủ kênh xem
                 db.run("UPDATE videos SET status='held', error=? WHERE status='ready' AND id=(SELECT video_id FROM outputs WHERE id=? AND kind='main')", msg[:500], j["ref"])
             db.log(f"Việc '{j['kind']}' #{j['ref'] or ''} thất bại sau 4 lần: {msg}", "error")

@@ -1,0 +1,296 @@
+"""A project's plan: small phases, each with steps that the app really carries out, and the knowledge the AI works from."""
+import json
+import threading
+import time
+
+from . import ai, config, db, engine
+from .schemas import Knowledge, Plan
+
+LOCK = threading.RLock()
+MAX_PHASES, MAX_STEPS, NOTE = 8, 15, 20000
+OPEN = "('todo','running')"
+
+ASK = ("Lập kế hoạch cho dự án, chia thành các phase nhỏ nối tiếp nhau. Mỗi phase dài khoảng 1-2 tuần, có một mốc rõ ràng và 2-8 bước. Ba loại bước:\n"
+       "- ai: việc nghiên cứu hoặc phân tích mà bạn làm được bằng chữ (tìm hiểu người chơi, đối thủ, từ khóa, rút kinh nghiệm từ số liệu). Kết quả được lưu vào kiến thức dự án để các video sau dùng.\n"
+       "- video: một video sẽ được viết, dựng và đăng tự động. title là tiêu đề, detail là góc nhìn, format là long hoặc short.\n"
+       "- user: việc chỉ chủ kênh làm được (quay clip gameplay, xác nhận giá hay ngày ra mắt). Chỉ thêm khi thật sự cần và chưa có trong dữ liệu.\n"
+       "Không đưa vào việc YouTool không làm được như chạy quảng cáo, đăng mạng xã hội khác, nhắn tin cho người khác; cần thì để loại user. "
+       "Số video khớp với so_video_moi_tuan. Không lặp lại video hay bước đã có. ")
+
+
+# ---- kiến thức ---------------------------------------------------------------
+def notes(pid) -> list[dict]:
+    return db.q("SELECT id,title,text,source,updated FROM notes WHERE project_id=? ORDER BY id", pid)
+
+
+def knowledge(pid, total=24000) -> list[dict]:
+    """What goes into a prompt: the owner's notes first, then the newest of the AI's."""
+    out = []
+    for n in db.q("SELECT * FROM notes WHERE project_id=? ORDER BY source='ai', CASE source WHEN 'ai' THEN -updated ELSE id END", pid):
+        t = n["text"][:max(0, min(8000, total))]
+        total -= len(t)
+        out.append({"so": n["id"], "ten": n["title"], "tu": "AI nghiên cứu" if n["source"] == "ai" else "chủ kênh", "noi_dung": t + ("… (đã cắt bớt)" if len(t) < len(n["text"]) else "")})
+    return out
+
+
+def save_note(pid, title: str, text: str, nid=None, source="user") -> int:
+    title, text = " ".join(title.split())[:150], text.strip()
+    if not title or not text:
+        raise ValueError("Ghi chú cần có tên và nội dung")
+    if len(text) > NOTE:
+        raise ValueError(f"Mỗi ghi chú tối đa {NOTE} ký tự. Hãy chia thành nhiều ghi chú")
+    if nid:
+        if not db.run("UPDATE notes SET title=?,text=?,source=?,updated=? WHERE id=? AND project_id=?", title, text, source, time.time(), nid, pid):
+            raise ValueError("Không có ghi chú này")
+        return nid
+    if db.one("SELECT COUNT(*) n FROM notes WHERE project_id=?", pid)["n"] >= 100:
+        raise ValueError("Dự án đã có 100 ghi chú, hãy xóa bớt")
+    return db.insert("notes", project_id=pid, title=title, text=text, source=source, updated=time.time())
+
+
+def drop_note(pid, nid):
+    if not db.run("DELETE FROM notes WHERE id=? AND project_id=?", nid, pid):
+        raise ValueError("Không có ghi chú này")
+
+
+# ---- kế hoạch ----------------------------------------------------------------
+def has_open(pid) -> bool:
+    return bool(db.one(f"SELECT 1 FROM phases WHERE project_id=? AND status IN {OPEN}", pid))
+
+
+def phase(pid, fid) -> dict:
+    f = db.one("SELECT * FROM phases WHERE id=? AND project_id=? AND status!='dropped'", fid, pid)
+    if not f:
+        raise ValueError("Dự án không có phase này")
+    return f
+
+
+def step(pid, sid) -> dict:
+    s = db.one("SELECT * FROM steps WHERE id=? AND project_id=?", sid, pid)
+    if not s:
+        raise ValueError("Dự án không có bước này")
+    return s
+
+
+def add_phase(pid, name: str, goal: str = "") -> int:
+    with LOCK:
+        if not name.strip():
+            raise ValueError("Thiếu tên phase")
+        if db.one(f"SELECT COUNT(*) n FROM phases WHERE project_id=? AND status IN {OPEN}", pid)["n"] >= MAX_PHASES:
+            raise ValueError(f"Mỗi kế hoạch tối đa {MAX_PHASES} phase chưa xong")
+        n = db.one("SELECT COALESCE(MAX(position),0) n FROM phases WHERE project_id=?", pid)["n"]
+        return db.insert("phases", project_id=pid, name=name.strip()[:120], goal=goal.strip()[:500], position=n + 1)
+
+
+def add_step(pid, fid, kind: str, title: str, detail: str = "", fmt: str = "") -> int:
+    with LOCK:
+        f = phase(pid, fid)
+        if f["status"] not in ("todo", "running"):
+            raise ValueError("Phase này đã xong, hãy thêm vào phase khác")
+        if kind not in ("video", "ai", "user") or not title.strip():
+            raise ValueError("Bước cần có tên, và loại là video, ai hoặc user")
+        n = db.one("SELECT COUNT(*) n, COALESCE(MAX(position),0) p FROM steps WHERE phase_id=? AND status!='dropped'", fid)
+        if n["n"] >= MAX_STEPS:
+            raise ValueError(f"Mỗi phase tối đa {MAX_STEPS} bước")
+        return db.insert("steps", project_id=pid, phase_id=fid, kind=kind, title=title.strip()[:200], detail=detail.strip()[:2000],
+                         format=(fmt or "long") if kind == "video" else "", position=n["p"] + 1)
+
+
+def replace(pid, plan: Plan) -> int:
+    """Put a new plan in place of whatever has not been done yet."""
+    todo = [f for f in plan.phases[:MAX_PHASES] if f.name.strip() and any(s.title.strip() for s in f.steps)]
+    if not todo:
+        raise ValueError("Kế hoạch chưa có bước nào")
+    with LOCK:
+        drop_open(pid)
+        for f in todo:
+            fid = add_phase(pid, f.name, f.goal)
+            for s in f.steps[:MAX_STEPS]:
+                if s.title.strip():
+                    add_step(pid, fid, s.kind, s.title, s.detail, s.format)
+    db.log(f"Đã lập kế hoạch {len(todo)} phase{engine.at(engine.desk(pid=pid))}")
+    return len(todo)
+
+
+def drop_open(pid):
+    with LOCK:
+        for f in db.q(f"SELECT id FROM phases WHERE project_id=? AND status IN {OPEN}", pid):
+            drop_phase(pid, f["id"])
+
+
+def drop_phase(pid, fid):
+    """Stop a phase. Finished steps stay in the history, and videos already written go on to be posted."""
+    with LOCK:
+        if phase(pid, fid)["status"] == "done":
+            raise ValueError("Phase này đã xong")
+        for s in db.q("SELECT * FROM steps WHERE phase_id=? AND status NOT IN('done','dropped')", fid):
+            v = s["video_id"] and db.one("SELECT status FROM videos WHERE id=?", s["video_id"])
+            if v and v["status"] not in ("planned", "needs_script", "cancelled"):
+                db.update("steps", s["id"], status="done")
+            else:
+                drop_step(pid, s["id"])
+        kept = db.one("SELECT 1 FROM steps WHERE phase_id=? AND status='done'", fid)
+        db.update("phases", fid, status="done" if kept else "dropped", finished=time.time())
+
+
+def drop_step(pid, sid):
+    with LOCK:
+        s = step(pid, sid)
+        if s["status"] in ("done", "dropped"):
+            raise ValueError("Bước này đã xong")
+        v = s["video_id"] and db.one("SELECT status FROM videos WHERE id=?", s["video_id"])
+        if v and v["status"] not in ("published", "cancelled"):
+            if engine.busy(s["video_id"]):
+                raise ValueError("Video của bước này đang được dựng hoặc đang đăng. Hãy thử lại sau vài phút")
+            engine.cancel_video(s["video_id"])
+        db.run("DELETE FROM jobs WHERE kind='project_step' AND ref=? AND status IN('queued','failed')", sid)
+        db.update("steps", sid, status="dropped")
+
+
+def start_phase(pid, fid):
+    with LOCK:
+        if phase(pid, fid)["status"] != "todo":
+            raise ValueError("Phase này đã bắt đầu")
+        db.update("phases", fid, status="running", started=time.time())
+
+
+def finish_step(pid, sid, result: str = ""):
+    """A step nobody but the owner, or an outside AI, can do."""
+    s = step(pid, sid)
+    if s["kind"] == "video":
+        raise ValueError("Bước video tự xong khi video được đăng")
+    if s["status"] not in ("todo", "running", "failed"):
+        raise ValueError("Bước này đã xong")
+    if result.strip():
+        save_note(pid, s["title"], result[:NOTE], source="ai" if s["kind"] == "ai" else "user")
+    db.run("DELETE FROM jobs WHERE kind='project_step' AND ref=? AND status IN('queued','failed')", sid)
+    db.update("steps", sid, status="done", result=result.strip()[:300])
+
+
+def retry_step(pid, sid):
+    s = step(pid, sid)
+    if s["kind"] != "ai" or s["status"] != "failed":
+        raise ValueError("Bước này không cần thử lại")
+    db.run("DELETE FROM jobs WHERE kind='project_step' AND ref=? AND status='failed'", sid)
+    db.update("steps", sid, status="running", result="")
+    db.enqueue("project_step", sid)
+
+
+def context(d) -> dict:
+    pid = engine.pkey(d)
+    c = engine.campaign(d)
+    return {**engine.context(d), "chien_luoc": c and c["strategy"], "ke_hoach": outline(pid), "ket_qua": engine.performance(d)}
+
+
+def outline(pid) -> list[dict]:
+    """The plan as the AI sees it."""
+    return [{"phase": f["id"], "ten": f["name"], "moc": f["goal"], "tinh_trang": f["status"],
+             "cac_buoc": [{"buoc": s["id"], "loai": s["kind"], "ten": s["title"], "chi_tiet": s["detail"][:300], "tinh_trang": s["status"], "video": s["video_id"], "dang_o": s["now"]} for s in f["steps"]]}
+            for f in public(pid)]
+
+
+def make(d, want: str = "") -> int:
+    """Ask the brain for a plan and put it in place."""
+    plan = ai.ask(Plan, engine.RULES, ASK + engine.ABOUT + engine.LEARN + (f"\nYêu cầu của chủ kênh, phải theo: {want}\n" if want.strip() else "")
+                  + "Kế hoạch mới thay cho các phase chưa xong; phase đã xong giữ nguyên, không lặp lại.\n"
+                  + engine.data({**context(d), "video_da_co": [v["title"] for v in db.q(f"SELECT title FROM videos WHERE {engine.mine(d)} AND status!='cancelled' ORDER BY id DESC LIMIT 100")]}), "kế hoạch dự án")
+    if db.one("SELECT status FROM projects WHERE id=?", engine.pkey(d))["status"] == "closed":
+        return 0
+    return replace(engine.pkey(d), plan)
+
+
+def run_step(sid):
+    """Research or analysis the AI does by itself; the outcome becomes knowledge."""
+    s = db.one("SELECT * FROM steps WHERE id=?", sid)
+    if not s or s["status"] != "running" or s["kind"] != "ai":
+        return
+    d = engine.desk(pid=s["project_id"])
+    p = d.project
+    found = ai.research(f"{s['title']} ({s['detail']}). Sản phẩm: {p['name']}, trang chính thức: {p['links'] or 'chưa có'}")
+    k = ai.ask(Knowledge, engine.RULES, f"Làm bước sau của kế hoạch dự án và viết kết quả để các video sau dùng: {s['title']}. {s['detail']}\n"
+               "Viết cụ thể, dưới 700 từ. Dữ kiện phải có trong dữ liệu dưới đây, kèm URL nếu có; điều gì là nhận định của bạn thì ghi rõ là nhận định. "
+               "Thiếu dữ liệu thì nói thiếu gì.\n" + engine.ABOUT + engine.data({**context(d), "nghien_cuu": found}), "bước dự án")
+    with LOCK:
+        if db.one("SELECT status FROM steps WHERE id=?", sid)["status"] != "running":  # chủ kênh đã bỏ bước này trong lúc AI làm
+            return
+        save_note(s["project_id"], s["title"], k.text[:NOTE], source="ai")
+        db.update("steps", sid, status="done", result=k.summary[:300])
+    db.log(f"Xong bước '{s['title']}'{engine.at(d)}")
+
+
+# ---- chạy kế hoạch -------------------------------------------------------------
+def sync(pid):
+    """Video steps follow their video."""
+    db.run("""UPDATE steps SET status='done' WHERE project_id=? AND status='running' AND video_id IN(SELECT id FROM videos WHERE status IN('published','demo_done'))""", pid)
+    db.run("""UPDATE steps SET status='dropped' WHERE project_id=? AND status='running' AND video_id IN(SELECT id FROM videos WHERE status='cancelled')""", pid)
+
+
+def advance(d, provider):
+    """Move a project's plan one notch: start the next phase, and the steps whose turn has come. Safe to run at any time."""
+    pid = engine.pkey(d)
+    with LOCK:
+        sync(pid)
+        for _ in range(MAX_PHASES + 1):
+            run = db.q("SELECT * FROM phases WHERE project_id=? AND status='running' ORDER BY position", pid)
+            for f in run:
+                _advance_phase(d, f, provider)
+            if db.one("SELECT 1 FROM phases WHERE project_id=? AND status='running'", pid):
+                return
+            f = db.one("SELECT id,name FROM phases WHERE project_id=? AND status='todo' ORDER BY position LIMIT 1", pid)
+            if not f:
+                return
+            db.update("phases", f["id"], status="running", started=time.time())
+            db.log(f"Bắt đầu phase '{f['name']}'{engine.at(d)}")
+
+
+def _advance_phase(d, f, provider):
+    steps = db.q("SELECT * FROM steps WHERE phase_id=? AND status!='dropped' ORDER BY position", f["id"])
+    for s in steps:
+        if s["kind"] == "user" or s["status"] in ("done", "failed"):
+            continue  # việc của chủ kênh không chặn phần còn lại
+        if s["kind"] == "ai":
+            db.update("steps", s["id"], status="running")
+            if provider not in ("none", "mcp"):
+                db.enqueue("project_step", s["id"])
+            return  # các bước sau dùng kết quả của bước này
+        if not s["video_id"]:
+            vid = engine.add_video(s["title"], s["detail"], s["format"], provider == "demo", d)
+            db.update("steps", s["id"], status="running", video_id=vid)
+    if all(s["kind"] == "user" or s["status"] in ("done", "failed") for s in steps):
+        db.update("phases", f["id"], status="done", finished=time.time())
+        db.log(f"Xong phase '{f['name']}'{engine.at(d)}")
+
+
+# ---- cho trang quản lý ------------------------------------------------------------
+NOW = {"planned": "Đã lên lịch", "needs_script": "Chờ AI viết kịch bản", "needs_translation": "Chờ bản dịch", "scripted": "Chờ dựng", "ready": "Sẵn sàng đăng", "published": "Đã đăng",
+       "held": "Cần bạn xem lại", "failed": "Bị lỗi, cần bạn xem", "demo_done": "Video mẫu đã xong"}
+
+
+def public(pid) -> list[dict]:
+    live = {(j["kind"], j["ref"]) for j in db.q("SELECT kind,ref FROM jobs WHERE status='running'")}
+    out = db.q("SELECT id,name,goal,status FROM phases WHERE project_id=? AND status!='dropped' ORDER BY position", pid)
+    for f in out:
+        f["steps"] = []
+        for s in db.q("""SELECT s.id,s.kind,s.title,s.detail,s.format,s.status,s.video_id,s.result,v.status vs,v.title vt,v.publish_at at,v.approved,
+                (SELECT published FROM outputs WHERE video_id=v.id AND kind='main') posted FROM steps s LEFT JOIN videos v ON v.id=s.video_id
+                WHERE s.phase_id=? AND s.status!='dropped' ORDER BY s.position""", f["id"]):
+            busy = ("project_step", s["id"]) in live or any((k, s["video_id"]) in live for k in ("script", "render")) and s["kind"] == "video"
+            if s["kind"] == "video" and s["vs"]:
+                s["now"] = "Đang viết kịch bản" if ("script", s["video_id"]) in live else "Đang dựng" if ("render", s["video_id"]) in live else NOW.get(s["vs"], s["vs"])
+                if s["vs"] == "ready" and config.get("require_approval") and not s["approved"]:
+                    s["now"] = "Chờ bạn duyệt"
+                s["title"] = s["vt"] or s["title"]
+            else:
+                s["now"] = "Đang làm" if busy else {"running": "Chờ tới lượt", "failed": "Chưa làm được", "done": s["result"], "todo": "Cần bạn làm" if s["kind"] == "user" and f["status"] != "todo" else ""}[s["status"]]
+            s["busy"] = busy
+            s["you"] = s["status"] == "failed" or s["now"] in ("Cần bạn làm", "Chờ bạn duyệt") or s["vs"] in ("held", "failed")
+            for k in ("vs", "vt", "approved"):
+                del s[k]
+            f["steps"].append(s)
+    return out
+
+
+def waiting(pid) -> list[str]:
+    """Steps only the owner can do, or that failed, in phases that have started."""
+    return [s["title"] for s in db.q("""SELECT s.title FROM steps s JOIN phases f ON f.id=s.phase_id WHERE s.project_id=? AND f.status IN('running','done')
+        AND (s.status='failed' OR (s.kind='user' AND s.status='todo')) ORDER BY f.position,s.position LIMIT 5""", pid)]

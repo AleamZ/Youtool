@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import ai, chat, config, db, engine, gen, mcp_server, media, project, studio, tools, voice, youtube
+from . import ai, chat, config, db, engine, gen, mcp_server, media, phases, project, studio, tools, voice, youtube
 
 STATIC = Path(__file__).with_name("static")
 mcp_app = None
@@ -284,6 +284,38 @@ def project_file(pid: int, aid: int, full: int = 0):
     return FileResponse(f, headers={"Cache-Control": "private, max-age=86400"})
 
 
+class Known(BaseModel):
+    title: str
+    text: str
+
+
+@web.post("/api/projects/{pid}/notes", dependencies=OWNER)
+def note_new(pid: int, b: Known):
+    return {"id": phases.save_note(project.get(pid)["id"], b.title, b.text)}
+
+
+@web.put("/api/projects/{pid}/notes/{nid}", dependencies=OWNER)
+def note_save(pid: int, nid: int, b: Known):
+    return {"id": phases.save_note(pid, b.title, b.text, nid)}
+
+
+@web.delete("/api/projects/{pid}/notes/{nid}", dependencies=OWNER)
+def note_drop(pid: int, nid: int):
+    phases.drop_note(pid, nid)
+    return {"ok": True}
+
+
+@web.post("/api/projects/{pid}/{what}/{id}/{act}", dependencies=OWNER)
+def plan_action(pid: int, what: str, id: int, act: str):
+    do = {("steps", "done"): phases.finish_step, ("steps", "drop"): phases.drop_step, ("steps", "retry"): phases.retry_step,
+          ("phases", "start"): phases.start_phase, ("phases", "drop"): phases.drop_phase}.get((what, act))
+    if not do:
+        raise HTTPException(404)
+    do(pid, id)
+    engine.kick()
+    return {"ok": True}
+
+
 @web.post("/api/videos/{vid}/{action}", dependencies=OWNER)
 def video_action(vid: int, action: str):
     if action == "approve":
@@ -305,13 +337,13 @@ class Say(BaseModel):
 
 
 @web.get("/api/chat", dependencies=OWNER)
-def chat_list(channel: int = 0):
-    return chat.messages(channel)
+def chat_list(channel: int = 0, project: int = 0):
+    return chat.messages(channel, project)
 
 
 @web.post("/api/chat", dependencies=OWNER)
-def chat_send(b: Say, channel: int = 0):
-    return {"id": chat.send(b.text, channel)}
+def chat_send(b: Say, channel: int = 0, project: int = 0):
+    return {"id": chat.send(b.text, channel, project)}
 
 
 class Answer(BaseModel):
@@ -561,7 +593,7 @@ def channel_remove(cid: int):
         for t in ("goals", "campaigns", "videos", "projects"):
             db.run(f"UPDATE {t} SET channel_id=NULL WHERE channel_id=?", cid)
         db.run("UPDATE OR IGNORE reports SET channel_id=0 WHERE channel_id=?", cid)
-    db.run("DELETE FROM chat WHERE channel_id=?", cid)
+    db.run("DELETE FROM chat WHERE channel_id=? AND project_id IS NULL", cid)
     db.run("DELETE FROM channels WHERE id=?", cid)
     if ch["is_main"]:
         db.run("UPDATE channels SET is_main=1 WHERE id=(SELECT MIN(id) FROM channels)")

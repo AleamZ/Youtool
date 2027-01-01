@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS projects(       -- mỗi sản phẩm một dự án;
 CREATE TABLE IF NOT EXISTS assets(
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, kind TEXT NOT NULL, file TEXT NOT NULL, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
   width INTEGER, height INTEGER, duration REAL, created REAL NOT NULL);  -- kind: logo | image | clip
+CREATE TABLE IF NOT EXISTS notes(          -- kiến thức của dự án; source: user | ai
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'user', created REAL NOT NULL, updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS phases(         -- status: todo | running | done | dropped
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, name TEXT NOT NULL, goal TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'todo', created REAL NOT NULL, started REAL, finished REAL);
+CREATE TABLE IF NOT EXISTS steps(          -- kind: video | ai | user; status: todo | running | done | failed | dropped
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, phase_id INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+  format TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'todo', video_id INTEGER, result TEXT NOT NULL DEFAULT '', created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS outputs(
   id INTEGER PRIMARY KEY, video_id INTEGER NOT NULL, language TEXT NOT NULL,
   kind TEXT NOT NULL,                       -- main | channel | dub
@@ -50,7 +58,7 @@ CREATE TABLE IF NOT EXISTS jobs(
 CREATE INDEX IF NOT EXISTS jobs_due ON jobs(status, run_at);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts REAL NOT NULL, level TEXT NOT NULL, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, ts REAL NOT NULL, channel_id INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL,
-  text TEXT NOT NULL, actions TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT '');  -- state: '' | working | error
+  text TEXT NOT NULL, actions TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT '', project_id INTEGER);  -- state: '' | working | error
 CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, ts REAL NOT NULL, day TEXT NOT NULL,
   provider TEXT NOT NULL, units REAL NOT NULL, usd REAL NOT NULL, note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS stats(day TEXT NOT NULL, scope TEXT NOT NULL, ref TEXT NOT NULL,
@@ -70,7 +78,7 @@ _migrating = threading.Lock()
 def _migrate(c: sqlite3.Connection) -> None:
     """Bring a database from before channels had campaigns of their own up to date."""
     cols = lambda t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")}
-    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos"):
+    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat"):
         return
     c.execute("BEGIN IMMEDIATE")
     try:
@@ -79,6 +87,8 @@ def _migrate(c: sqlite3.Connection) -> None:
                 c.execute(f"ALTER TABLE {t} ADD COLUMN channel_id INTEGER")
             if "project_id" not in cols(t):
                 c.execute(f"ALTER TABLE {t} ADD COLUMN project_id INTEGER")
+        if "project_id" not in cols("chat"):
+            c.execute("ALTER TABLE chat ADD COLUMN project_id INTEGER")
         if "follows" not in cols("channels"):
             c.execute("ALTER TABLE channels ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'")
             c.execute("ALTER TABLE channels ADD COLUMN follows INTEGER")

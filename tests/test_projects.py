@@ -80,8 +80,9 @@ def test_cycle_and_pause(world, monkeypatch):
     monkeypatch.setattr(ai, "ask", lambda schema, system, prompt, note: seen.append(prompt) or answer(schema, prompt))
     engine.job_project_strategy(p); engine.tick()
     d = engine.desk(a, p)
-    assert "Xếp hình" in seen[0] and db.one("SELECT 1 FROM jobs WHERE kind='ideas' AND ref=?", engine.campaign(d)["id"])
-    engine.job_ideas(engine.campaign(d)["id"])
+    assert "Xếp hình" in seen[0] and db.one("SELECT 1 FROM jobs WHERE kind='project_plan' AND ref=?", p) and not db.one("SELECT 1 FROM jobs WHERE kind='ideas'")
+    engine.job_project_plan(p); engine.tick()
+    engine.job_project_step(db.one("SELECT id FROM steps WHERE kind='ai'")["id"]); engine.tick()
     assert "Xếp hình" in seen[1] and {v["project_id"] for v in db.q("SELECT project_id FROM videos")} == {p}
     v = db.one("SELECT id FROM videos ORDER BY id LIMIT 1")["id"]
     db.run("UPDATE videos SET status='ready', publish_at=? WHERE id=?", time.time() - 9, v)

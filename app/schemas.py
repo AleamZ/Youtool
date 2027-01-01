@@ -21,6 +21,28 @@ class Strategy(M):
     channel_keywords: list[str]
 
 
+class Step(M):
+    kind: Literal["video", "ai", "user"] = Field(description="video: YouTool làm và đăng; ai: nghiên cứu, phân tích; user: việc của chủ kênh")
+    title: str
+    detail: str = Field(description="Video: góc nhìn. Việc khác: cần làm gì, xong khi nào")
+    format: Literal["", "long", "short"] = Field(description="Chỉ dùng cho video")
+
+
+class Phase(M):
+    name: str
+    goal: str = Field(description="Mốc rõ ràng để biết phase đã đạt")
+    steps: list[Step]
+
+
+class Plan(M):
+    phases: list[Phase] = Field(description="2-6 phase nhỏ, theo thứ tự làm")
+
+
+class Knowledge(M):
+    summary: str = Field(description="Một câu kết luận")
+    text: str = Field(description="Kết quả đầy đủ")
+
+
 class Idea(M):
     title: str
     angle: str = Field(description="Góc nhìn riêng và lý do người xem sẽ bấm")
