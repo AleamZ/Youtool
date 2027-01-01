@@ -5,7 +5,7 @@ import time
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from . import ai, attach, config, db, engine, local, mcp_server, phases, project, recall
 from .schemas import M
@@ -58,10 +58,30 @@ class Action(M):
     value: str = Field(description="'' nếu không dùng")
     format: Literal["", "long", "short"]
 
+    @model_validator(mode="before")
+    @classmethod
+    def _fill(cls, d):
+        """Services without strict schemas leave out unused fields or send null, numbers and lists; that is no reason to ask again."""
+        if not isinstance(d, dict):
+            return d
+        out = {k: v for k, v in d.items() if k in cls.model_fields}
+        n = out.get("id")
+        out["id"] = 0 if n in (None, "") else int(n.strip("# ")) if isinstance(n, str) and n.strip("# ").isdigit() else n
+        for k in ("title", "text", "key", "value", "format"):
+            v = out.get(k)
+            out[k] = "" if v is None else v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        return out
+
 
 class Turn(M):
     reply: str = Field(description="Lời nhắn cho chủ kênh, ngắn gọn")
     actions: list[Action] = Field(description="Việc cần làm ngay; [] nếu chỉ trả lời")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill(cls, d):
+        # câu trả lời rỗng mà không có việc nào thì vẫn phải hỏi lại
+        return {"reply": d.get("reply") or "", "actions": d.get("actions") or []} if isinstance(d, dict) and (d.get("reply") or d.get("actions")) else d
 
 
 SYSTEM = engine.RULES + """

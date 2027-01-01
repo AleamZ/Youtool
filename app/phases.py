@@ -182,10 +182,10 @@ def context(d) -> dict:
     return {**engine.context(d), "chien_luoc": c and c["strategy"], "ke_hoach": outline(pid), "ket_qua": engine.performance(d)}
 
 
-def outline(pid) -> list[dict]:
-    """The plan as the AI sees it."""
+def outline(pid, most=300) -> list[dict]:
+    """The plan as the AI sees it. most: characters kept of each step's detail."""
     return [{"phase": f["id"], "ten": f["name"], "moc": f["goal"], "tinh_trang": f["status"],
-             "cac_buoc": [{"buoc": s["id"], "loai": s["kind"], "ten": s["title"], "chi_tiet": s["detail"][:300], "tinh_trang": s["status"], "video": s["video_id"], "dang_o": s["now"]} for s in f["steps"]]}
+             "cac_buoc": [{"buoc": s["id"], "loai": s["kind"], "ten": s["title"], "chi_tiet": s["detail"][:most], "tinh_trang": s["status"], "video": s["video_id"], "dang_o": s["now"]} for s in f["steps"]]}
             for f in public(pid)]
 
 

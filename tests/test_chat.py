@@ -135,7 +135,7 @@ def test_only_what_matters_is_sent(say, web):
     gold = phases.save_note(pid, "Nhân vật rùa", "Rùa Bin thích ăn sứa. " + "nền chung " * 100, source="file")
     for i in range(60): db.insert("assets", project_id=pid, kind="image", name=f"anh{i}.png", file=f"{i}.png", note="Cá heo nhảy" if i == 41 else "cảnh biển " * 20, duration=0, width=1, height=1)
     ph = db.insert("phases", project_id=pid, name="Ra mắt", goal="Đạt mốc", status="running", position=1)
-    for i in range(20): db.insert("steps", project_id=pid, phase_id=ph, kind="ai", title=f"Bước {i}", detail="chi tiết dài " * 20 + f"cuối{i}", status="todo", position=i)
+    for i in range(20): db.insert("steps", project_id=pid, phase_id=ph, kind="ai", title=f"Bước {i}", detail="chi tiết dài " * 40 + f"cuối{i}", status="todo", position=i)
     d = engine.desk(pid=pid); small_, full = chat._context(d, "Rùa Bin thích ăn gì?"), chat.mcp_server.get_status(0, pid)
     n = lambda x: len(json.dumps(x, ensure_ascii=False))
     assert n(small_) < n(full) / 3, (n(small_), n(full))
@@ -159,3 +159,14 @@ def test_only_what_matters_is_sent(say, web):
         if m["state"] != "working": break
         time.sleep(.05)
     assert m["text"] == "Ăn sứa" and m["actions"] == [] and "thích ăn sứa" in say.prompts[1] and say.prompts[0].count("Bước 19") == 1
+
+
+def test_loose_json_needs_no_second_call(world, monkeypatch):
+    asked = []
+    def brain_(*a, **k): asked.append(1); return texts.pop(0)
+    monkeypatch.setattr(ai, "_brain", brain_); config.put("ai_provider", "openai")
+    texts = ['Đây ạ:\n```json\n{"reply": "ok", "actions": [{"do": "video_time", "id": "#7", "value": null}, {"do": "setting", "key": "languages", "value": ["vi"], "note": "x"}]}\n```\nXong {nhé}', '{"reply": "chỉ trả lời"}']
+    a, b = ai.ask(chat.Turn, "", "", "chat").actions; assert (a.id, a.value, a.format, b.value) == (7, "", "", '["vi"]')
+    assert ai.ask(chat.Turn, "", "", "chat").actions == [] and len(asked) == 2
+    texts = ['{"reply": "x", "actions": [{"do": "xoa_het"}]}', '{"reply": "y", "actions": []}']; assert ai.ask(chat.Turn, "", "", "chat").reply == "y" and len(asked) == 4
+    s = chat.Turn.model_json_schema(); assert set(s["required"]) == {"reply", "actions"} and len(s["$defs"]["Action"]["required"]) == 7

@@ -105,6 +105,7 @@ def ask(schema: type[BaseModel], system: str, prompt: str, note: str, images=(),
         try:
             return schema.model_validate_json(_strip(text))
         except ValidationError as e:
+            print(f"AI trả JSON sai mẫu ({note}): " + "; ".join(f"{'.'.join(map(str, x['loc']))} {x['type']}" for x in e.errors()[:6]), flush=True)
             last = f"\n\nLần trả lời trước không hợp lệ: {str(e)[:800]}\nHãy trả lại JSON đầy đủ và đúng."
     raise AIError(f"AI trả về dữ liệu không hợp lệ cho '{note}'")
 
@@ -138,6 +139,12 @@ def _strip(t: str) -> str:
     t = t.strip()
     if t.startswith("```"):
         t = t.split("\n", 1)[-1].rsplit("```", 1)[0]
+    if "{" in t:  # có model viết thêm lời trước hoặc sau JSON
+        try:
+            end = json.JSONDecoder().raw_decode(t, t.index("{"))[1]
+            return t[t.index("{"):end]
+        except ValueError:
+            pass
     return t
 
 

@@ -111,7 +111,7 @@ def look(ch, key: str, n: int, text: str, start: int = 0) -> str:
     if not pid:
         raise ValueError("Phần này chỉ có trong một dự án. Nhắc dự án bằng @ hoặc mở dự án đó")
     if key == "ke_hoach":
-        found = [f for f in phases.outline(pid) if not n or f["phase"] == n]
+        found = [f for f in phases.outline(pid, PAGE) if not n or f["phase"] == n]
         t = json.dumps(found, ensure_ascii=False)
         return page(t, start) if found else "Không có phase này"
     if key not in ("kien_thuc", "tu_lieu"):
