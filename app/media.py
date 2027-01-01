@@ -332,6 +332,14 @@ def pick_assets(script, pid) -> dict:
     for s in script["scenes"]:
         if s["visual"] == "asset":
             n, _, at = s["video_prompt"].strip().lstrip("#").partition("@")
+            if n[:1] == "m" and n[1:].isdigit():  # mô hình 3D của chính sản phẩm
+                from . import local
+                try:
+                    s = {**s, "visual": "model3d", "glb": local.glb(pid or 0, int(n[1:]))}
+                except (ValueError, OSError) as e:
+                    db.log(f"Dùng cảnh chữ thay cho mô hình của sản phẩm: {e}", "warn")
+                scenes.append(s)
+                continue
             a = db.one("SELECT * FROM assets WHERE id=? AND project_id=? AND kind!='logo'", int(n) if n.isdigit() else 0, pid or 0)
             if a and (db.DATA / a["file"]).exists():
                 used[n] = i = used.get(n, -1) + 1
@@ -352,7 +360,7 @@ def asset_clip(sc, size, dur) -> Path:
     a, (W, H) = sc["asset"], size
     src, clip = db.DATA / a["file"], a["kind"] == "clip"
     secs = math.ceil(dur) + 1 if clip else 20
-    out = _cache("asset", [a["id"], size, sc["start"], secs])
+    out = _cache("asset", [a["file"], size, sc["start"], secs])
     if out.exists():
         return out
     ratio = (a["width"] / a["height"]) / (W / H)
@@ -379,7 +387,7 @@ def order_models(script) -> dict:
     """Get the AI 3D models first, so Unity can render every 3D shot in one start."""
     scenes = []
     for s in script["scenes"]:
-        if s["visual"] == "model3d":
+        if s["visual"] == "model3d" and "glb" not in s:
             try:
                 s = {**s, "glb": gen.model(s["video_prompt"])}
             except (gen.GenError, httpx.HTTPError, ValueError, KeyError, TypeError) as e:

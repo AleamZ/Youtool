@@ -1,0 +1,202 @@
+"""Runs inside Blender: blender -b --factory-startup --disable-autoexec -P blender_models.py -- job.json
+Takes a small picture of each 3D model of a game, or turns one into a GLB with its colours baked in. Source files are only read."""
+import json
+import math
+import re
+import sys
+
+import bpy
+from mathutils import Vector
+
+job = json.load(open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8"))
+
+
+def load(path):
+    ext = path.rsplit(".", 1)[-1].lower()
+    if ext == "fbx":
+        if "fbx_import" in dir(bpy.ops.wm):
+            return bpy.ops.wm.fbx_import(filepath=path)
+        return bpy.ops.import_scene.fbx(filepath=path)
+    if ext == "obj":
+        return bpy.ops.wm.obj_import(filepath=path)
+    return bpy.ops.import_scene.gltf(filepath=path)
+
+
+def paint(tex=None, color=None, layer=None, emit=False):
+    """A plain material from a picture, a colour or the colours stored on the corners of the mesh."""
+    m = bpy.data.materials.new("m")
+    m.use_nodes = True
+    t = m.node_tree
+    b = next(n for n in t.nodes if n.type == "BSDF_PRINCIPLED")
+    b.inputs["Roughness"].default_value = .55
+    src = None
+    if tex:
+        src = t.nodes.new("ShaderNodeTexImage")
+        src.image = tex if not isinstance(tex, str) else bpy.data.images.load(tex, check_existing=True)
+    elif layer:
+        src = t.nodes.new("ShaderNodeVertexColor")
+        src.layer_name = layer
+    if src:
+        t.links.new(src.outputs["Color"], b.inputs["Base Color"])
+    else:
+        b.inputs["Base Color"].default_value = (*(color or (.8, .8, .8))[:3], 1)
+    if emit and src:
+        e = t.nodes.new("ShaderNodeEmission")
+        t.links.new(src.outputs["Color"], e.inputs["Color"])
+        t.links.new(e.outputs["Emission"], next(n for n in t.nodes if n.type == "OUTPUT_MATERIAL").inputs["Surface"])
+    return m
+
+
+def own_image(m):
+    """The colour picture a file brings along itself, when it can really be opened."""
+    for n in m.node_tree.nodes if m and m.node_tree else []:
+        if n.type == "TEX_IMAGE" and n.image and n.image.size[0] > 1 and any(l.to_socket.name == "Base Color" for o in n.outputs for l in o.links):
+            return n.image
+
+
+def own_color(m):
+    return tuple(m.diffuse_color) if m else None
+
+
+def meshes(spec):
+    """Import a file and leave nothing but painted, unparented meshes."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    load(spec["file"])
+    obs = [o for o in bpy.context.scene.objects if o.type == "MESH" and len(o.data.polygons)]
+    low = [o for o in obs if not re.search(r"_LOD[1-9]$|collider|_col$", o.name, re.I)]
+    obs = low or obs
+    if not obs:
+        raise ValueError("no mesh")
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in obs:
+        o.hide_set(False)
+        o.hide_viewport = False
+        o.data = o.data.copy()
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = obs[0]
+    bpy.ops.object.convert(target="MESH")
+    bpy.ops.object.parent_clear(type="CLEAR_KEEP_TRANSFORM")
+    done = {}
+    for o in obs:
+        me = o.data
+        layer = me.color_attributes[0].name if len(me.color_attributes) else None
+        if not me.materials:
+            me.materials.append(None)
+        for i, m in enumerate(list(me.materials)):
+            name = re.sub(r"\.\d{3}$", "", m.name) if m else ""
+            key = (name, layer, bool(me.uv_layers))
+            if key not in done:
+                known = spec["mats"].get(name) or (next(iter(spec["mats"].values())) if len(spec["mats"]) == 1 else {})
+                if spec["tex"] and me.uv_layers:
+                    done[key] = paint(tex=spec["tex"])
+                elif known.get("tex") and me.uv_layers:
+                    done[key] = paint(tex=known["tex"])
+                elif known.get("color") and not layer:
+                    done[key] = paint(color=[c ** 2.2 for c in known["color"]])
+                elif own_image(m):
+                    done[key] = paint(tex=own_image(m))
+                elif layer:
+                    done[key] = paint(layer=layer)
+                else:
+                    done[key] = paint(color=own_color(m))
+            me.materials[i] = done[key]
+    return obs
+
+
+def picture(spec):
+    obs = meshes(spec)
+    sc = bpy.context.scene
+    bpy.context.view_layer.update()
+    pts = [o.matrix_world @ Vector(c) for o in obs for c in o.bound_box]
+    lo, hi = [min(p[i] for p in pts) for i in range(3)], [max(p[i] for p in pts) for i in range(3)]
+    mid, r = Vector([(a + b) / 2 for a, b in zip(lo, hi)]), max((Vector(hi) - Vector(lo)).length / 2, 1e-6)
+    w = bpy.data.worlds.new("w")
+    sc.world = w
+    w.use_nodes = True
+    w.node_tree.nodes["Background"].inputs[0].default_value = (.62, .66, .72, 1)
+    for turn, power in ((-.7, 2.6), (1.1, 1.0)):
+        sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
+        sun.data.energy = power
+        sun.rotation_euler = (.85, 0, turn)
+        sc.collection.objects.link(sun)
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    cam.data.type = "ORTHO"
+    cam.data.clip_start, cam.data.clip_end = r * .01, r * 10
+    away = Vector((.45, -1, .38)).normalized()  # chếch trước mặt, nhìn hơi từ trên xuống
+    cam.location = mid + away * r * 4
+    cam.rotation_euler = (-away).to_track_quat("-Z", "Y").to_euler()
+    bpy.context.view_layer.update()
+    inv = cam.matrix_world.inverted()
+    see = [inv @ p for p in pts]
+    x, y = [p.x for p in see], [p.y for p in see]
+    cam.location += cam.matrix_world.to_3x3() @ Vector(((max(x) + min(x)) / 2, (max(y) + min(y)) / 2, 0))
+    cam.data.ortho_scale = max(max(x) - min(x), max(y) - min(y)) * 1.06
+    sc.render.engine = "CYCLES"
+    sc.cycles.samples = 12
+    sc.cycles.max_bounces = 2
+    sc.cycles.use_denoising = False
+    sc.render.resolution_x = sc.render.resolution_y = job["size"]
+    sc.view_settings.view_transform = "Standard"
+    sc.render.image_settings.file_format = "JPEG"
+    sc.render.image_settings.quality = 88
+    sc.render.filepath = spec["out"]
+    bpy.ops.render.render(write_still=True)
+
+
+def convert(spec):
+    obs = meshes(spec)
+    for o in obs:
+        me = o.data
+        tint = [m for m in me.materials if any(n.type == "VERTEX_COLOR" for n in m.node_tree.nodes)]
+        if not tint:
+            continue
+        bpy.ops.object.select_all(action="DESELECT")  # màu theo đỉnh: in thành ảnh, vì nơi dựng video chỉ đọc ảnh
+        o.select_set(True)
+        bpy.context.view_layer.objects.active = o
+        while me.uv_layers:
+            me.uv_layers.remove(me.uv_layers[0])
+        me.uv_layers.new(name="UVMap")
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=.004)
+        bpy.ops.object.mode_set(mode="OBJECT")
+        im = bpy.data.images.new("bake", 1024, 1024)
+        layer = me.color_attributes[0].name
+        mat = paint(layer=layer, emit=True)
+        node = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        node.image = im
+        mat.node_tree.nodes.active = node
+        me.materials.clear()
+        me.materials.append(mat)
+        sc = bpy.context.scene
+        sc.render.engine = "CYCLES"
+        sc.cycles.samples = 1
+        sc.cycles.use_denoising = False
+        bpy.ops.object.bake(type="EMIT", margin=6)
+        im.pack()
+        me.materials[0] = paint(tex=im)
+    bpy.ops.object.select_all(action="DESELECT")
+    faces = sum(len(o.data.polygons) for o in obs)
+    for o in obs:
+        o.select_set(True)
+        for m in o.data.materials:
+            for n in m.node_tree.nodes:
+                if n.type == "TEX_IMAGE" and max(n.image.size) > 2048:
+                    n.image = n.image.copy()
+                    k = 2048 / max(n.image.size)
+                    n.image.scale(max(1, int(n.image.size[0] * k)), max(1, int(n.image.size[1] * k)))
+                    n.image.pack()
+        if faces > 200000:
+            d = o.modifiers.new("d", "DECIMATE")
+            d.ratio = 200000 / faces
+    bpy.ops.export_scene.gltf(filepath=spec["out"], export_format="GLB", use_selection=True, export_apply=True, export_animations=False, export_yup=True)
+
+
+for s in job["models"]:
+    try:
+        (convert if job.get("glb") else picture)(s)
+    except Exception as e:  # một file hỏng không làm dừng cả lượt
+        with open(s["out"] + ".err", "w", encoding="utf-8") as f:
+            f.write(f"{type(e).__name__}: {e}"[:300])

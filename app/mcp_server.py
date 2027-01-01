@@ -4,7 +4,7 @@ import json
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import config, db, engine, gen, phases, project as projects
+from . import config, db, engine, gen, local, phases, project as projects
 from .schemas import Plan, Script, Strategy, Translation
 
 mcp = MCPServer("youtool", instructions="""Điều khiển một kênh YouTube tự vận hành. Bắt đầu bằng get_status.
@@ -14,7 +14,8 @@ kiểm tra kỹ thuật và đăng theo lịch. Không bịa số liệu; ghi UR
 Mỗi kênh có mục tiêu, chiến dịch và lịch riêng. get_status liệt kê các kênh trong cac_kenh; truyền channel (id) để chọn kênh, 0 là kênh đầu tiên.
 Dự án là một sản phẩm được quảng bá, có tư liệu, mục tiêu, chiến dịch riêng, nằm trong cac_du_an; truyền project (id) để làm việc với dự án, 0 là nội dung chung của kênh.
 Mỗi dự án có kế hoạch chia thành phase (ke_hoach trong get_status). Dự án chưa có phase nào đang mở thì gọi set_project_plan. Bước loại ai đang running là việc của bạn: làm xong gọi finish_project_step kèm kết quả.
-Kiểu hình asset chiếu ảnh hoặc clip thật của dự án: video_prompt là số tư liệu, ví dụ '12' hoặc '12@35' (từ giây 35).
+Kiểu hình asset chiếu ảnh hoặc clip thật của dự án: video_prompt là số tư liệu, ví dụ '12' hoặc '12@35' (từ giây 35), hoặc 'm57' để quay mô hình 3D số 57 của sản phẩm.
+Dự án có thu_muc_tren_may thì dùng find_files và read_file để tra tài liệu, dữ liệu và mô hình trong đó.
 Khóa API, đăng nhập và cài đặt chi tiêu chỉ đổi được trên trang quản lý.""")
 
 # Bên ngoài không được tự nới quyền hay hạn mức chi tiêu của chính nó.
@@ -31,7 +32,19 @@ def get_status(channel: int = 0, project: int = 0) -> dict:
             "cac_du_an": db.q("SELECT id,name ten,brief mo_ta,status,channel_id FROM projects WHERE status!='closed' ORDER BY id"),
             "video_dang_lam": [{**v, "thieu_ban_dich": missing(v["id"]) if v["status"] == "needs_translation" else []} for v in
                                db.q(f"SELECT id,title,angle,format,status,error,project_id FROM videos WHERE status NOT IN('published','cancelled') AND demo=0 AND {engine.mine(ch if project else engine.everything(ch))} ORDER BY publish_at LIMIT 30")],
-            "kieu_hinh": ["title", "points", "stat", "bars", "quote"] + ["blender"] * config.get("use_blender") + ["ai_video"] * config.get("use_ai_video") + ["ai_image"] * config.get("use_ai_image") + ["model3d"] * bool(gen.provider()) + ["asset"] * bool(project and engine.assets(project))}
+            "kieu_hinh": ["title", "points", "stat", "bars", "quote"] + ["blender"] * config.get("use_blender") + ["ai_video"] * config.get("use_ai_video") + ["ai_image"] * config.get("use_ai_image") + ["model3d"] * bool(gen.provider()) + ["asset"] * bool(project and (engine.assets(project) or engine.can_show_models() and local.models_for(project, "", 1)))}
+
+
+@mcp.tool()
+def find_files(project: int, query: str, kind: str = "") -> list[dict]:
+    """Tìm trong các thư mục chủ kênh đã cho dự án đọc: theo tên, mô tả và nội dung. kind: doc, code, image, clip, model hoặc rỗng."""
+    return local.search(project, query, kind)
+
+
+@mcp.tool()
+def read_file(project: int, file_id: int, start: int = 0) -> dict:
+    """Đọc một file chữ tìm được bằng find_files, mỗi lần 14000 ký tự từ vị trí start."""
+    return local.read(project, file_id, start)
 
 
 def missing(vid) -> list[str]:

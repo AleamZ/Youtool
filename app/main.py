@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import ai, chat, config, db, engine, gen, mcp_server, media, phases, project, studio, tools, voice, youtube
+from . import ai, chat, config, db, engine, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube
 
 STATIC = Path(__file__).with_name("static")
 mcp_app = None
@@ -303,6 +303,60 @@ def note_save(pid: int, nid: int, b: Known):
 @web.delete("/api/projects/{pid}/notes/{nid}", dependencies=OWNER)
 def note_drop(pid: int, nid: int):
     phases.drop_note(pid, nid)
+    return {"ok": True}
+
+
+# ---- thư mục trên máy ------------------------------------------------------
+@web.get("/api/dirs", dependencies=OWNER)
+def dirs(path: str = ""):
+    return local.browse(path)
+
+
+class Folder(BaseModel):
+    path: str
+
+
+@web.post("/api/projects/{pid}/folders", dependencies=OWNER)
+def folder_add(pid: int, b: Folder):
+    fid = local.add(pid, b.path)
+    engine.kick()
+    return {"id": fid}
+
+
+@web.post("/api/projects/{pid}/folders/{fid}/scan", dependencies=OWNER)
+def folder_scan(pid: int, fid: int):
+    local.rescan(pid, fid)
+    engine.kick()
+    return {"ok": True}
+
+
+@web.delete("/api/projects/{pid}/folders/{fid}", dependencies=OWNER)
+def folder_drop(pid: int, fid: int):
+    local.unlink(pid, fid)
+    return {"ok": True}
+
+
+@web.get("/api/projects/{pid}/models", dependencies=OWNER)
+def models(pid: int, q: str = "", page: int = 0):
+    return local.models(pid, q, max(0, page))
+
+
+@web.get("/api/projects/{pid}/models/{xid}", dependencies=OWNER)
+def model_picture(pid: int, xid: int):
+    f = local._shot(project.get(pid)["id"], xid)
+    if not f.exists():
+        raise HTTPException(404)
+    return FileResponse(f, headers={"Cache-Control": "private, max-age=86400"})
+
+
+class ModelName(BaseModel):
+    name: str
+    what: str
+
+
+@web.put("/api/projects/{pid}/models/{xid}", dependencies=OWNER)
+def model_rename(pid: int, xid: int, b: ModelName):
+    local.rename(pid, xid, b.name, b.what)
     return {"ok": True}
 
 

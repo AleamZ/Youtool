@@ -1,4 +1,5 @@
 """The brain. One function, `ask`, over several providers, always returning a validated model."""
+import base64
 import json
 import os
 import subprocess
@@ -46,7 +47,8 @@ def check_cap() -> None:
         raise CapReached("Đã hết hạn mức AI trong ngày")
 
 
-def ask(schema: type[BaseModel], system: str, prompt: str, note: str) -> BaseModel:
+def ask(schema: type[BaseModel], system: str, prompt: str, note: str, images=()) -> BaseModel:
+    """images: picture files to show along with the prompt."""
     provider = config.get("ai_provider")
     if provider in ("none", "mcp"):
         raise WaitForMCP()
@@ -56,7 +58,7 @@ def ask(schema: type[BaseModel], system: str, prompt: str, note: str) -> BaseMod
     last = ""
     for _ in range(2):
         check_cap()
-        text = _call(provider, system, prompt + last, schema, note)
+        text = _call(provider, system, prompt + last, schema, note, *([images] if images else []))
         try:
             return schema.model_validate_json(_strip(text))
         except ValidationError as e:
@@ -96,11 +98,19 @@ def _strip(t: str) -> str:
     return t
 
 
-def _call(provider, system, prompt, schema, note) -> str:
-    return {"anthropic": _anthropic, "claude_agent": _claude_agent, "codex": _codex, "openai": _openai}[provider](system, prompt, schema, note)
+def _b64(p) -> tuple[str, str]:
+    return ("image/png" if str(p).endswith(".png") else "image/jpeg"), base64.b64encode(Path(p).read_bytes()).decode()
 
 
-def _anthropic(system, prompt, schema, note) -> str:
+def _blocks(prompt, images) -> list[dict]:
+    return [{"type": "image", "source": {"type": "base64", "media_type": t, "data": d}} for t, d in map(_b64, images)] + [{"type": "text", "text": prompt}]
+
+
+def _call(provider, system, prompt, schema, note, images=()) -> str:
+    return {"anthropic": _anthropic, "claude_agent": _claude_agent, "codex": _codex, "openai": _openai}[provider](system, prompt, schema, note, *([images] if images else []))
+
+
+def _anthropic(system, prompt, schema, note, images=()) -> str:
     import anthropic
     key = config.get("anthropic_key")
     if not key:
@@ -111,7 +121,7 @@ def _anthropic(system, prompt, schema, note) -> str:
     if schema:
         out["format"] = {"type": "json_schema", "schema": anthropic.transform_schema(schema)}
     kw = {} if schema else {"tools": [{"type": "web_search_20260318", "name": "web_search", "max_uses": 6}]}
-    messages = [{"role": "user", "content": prompt}]
+    messages = [{"role": "user", "content": _blocks(prompt, images) if images else prompt}]
     for _ in range(5):
         with client.beta.messages.stream(model=model, max_tokens=32000, system=system, messages=messages, output_config=out,
                                          betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kw) as s:
@@ -160,7 +170,7 @@ def _explain(which: str, plan: bool, msg: str) -> str:
     return f"{name}: {msg[:300]}"
 
 
-def _claude_agent(system, prompt, schema, note) -> str:
+def _claude_agent(system, prompt, schema, note, images=()) -> str:
     """Claude Agent SDK, signed in by the owner through Claude Code itself or paid with an API key."""
     import asyncio
     exe = claude_path()
@@ -183,9 +193,12 @@ def _claude_agent(system, prompt, schema, note) -> str:
             max_budget_usd=None if plan else max(0.01, config.get("cap_ai_usd") - used("ai")["usd"]),
             output_format={"type": "json_schema", "schema": schema.model_json_schema()} if schema else None)
         res = None
+
+        async def show():
+            yield {"type": "user", "message": {"role": "user", "content": _blocks(prompt, images)}, "parent_tool_use_id": None, "session_id": "default"}
         try:
             async with asyncio.timeout(900):
-                async for m in sdk.query(prompt=prompt, options=opts):
+                async for m in sdk.query(prompt=show() if images else prompt, options=opts):
                     if isinstance(m, sdk.ResultMessage):
                         res = m
         except TimeoutError:
@@ -225,7 +238,7 @@ def codex_path() -> str:
         raise AIError("Chưa cài Codex. Hãy chạy lại lệnh cài requirements.txt") from None
 
 
-def _codex(system, prompt, schema, note) -> str:
+def _codex(system, prompt, schema, note, images=()) -> str:
     """Codex without its interface, signed in by the owner with ChatGPT or paid with an OpenAI API key."""
     exe, plan, env = codex_path(), config.get("codex_auth") == "plan", clean_env()
     if not plan:
@@ -234,6 +247,8 @@ def _codex(system, prompt, schema, note) -> str:
         env["CODEX_API_KEY"] = config.get("codex_key")
     cmd = [exe, "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-s", "read-only",
            "-c", "approval_policy=never", "--no-subagents", "--effort", config.get("ai_effort"), "--web-search", "disabled" if schema else "live"]
+    for f in images:
+        cmd.insert(2, f"--image={Path(f).resolve()}")
     for f in CODEX_OFF:
         cmd += ["--disable", f]
     model = config.get("codex_model")
@@ -276,7 +291,7 @@ def _codex(system, prompt, schema, note) -> str:
     return text
 
 
-def _openai(system, prompt, schema, note) -> str:
+def _openai(system, prompt, schema, note, images=()) -> str:
     """Any service with an OpenAI-style chat endpoint."""
     key = config.get("openai_key")
     if not key:
@@ -284,7 +299,7 @@ def _openai(system, prompt, schema, note) -> str:
     system += "\nChỉ trả về một đối tượng JSON theo JSON Schema sau:\n" + json.dumps(schema.model_json_schema(), ensure_ascii=False)
     r = httpx.post(config.get("openai_base").rstrip("/") + "/chat/completions", timeout=600, headers={"Authorization": f"Bearer {key}"},
                    json={"model": config.get("ai_model"), "response_format": {"type": "json_object"},
-                         "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]})
+                         "messages": [{"role": "system", "content": system}, {"role": "user", "content": [*({"type": "image_url", "image_url": {"url": f"data:{t};base64,{d}"}} for t, d in map(_b64, images)), {"type": "text", "text": prompt}] if images else prompt}]})
     if r.status_code >= 400:
         raise AIError(f"Dịch vụ AI trả lỗi {r.status_code}: {r.text[:200]}")
     d = r.json()

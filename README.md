@@ -61,6 +61,10 @@ Mỗi sản phẩm (ví dụ một game) là một dự án, gồm mô tả, kh�
 - Kiến thức là những gì AI đọc trước khi lập kế hoạch và viết kịch bản: bạn gõ, thêm từ file .txt, .md, hoặc bảo AI ghi nhớ.
 - AI chỉ nói về sản phẩm theo mô tả bạn ghi, và dùng ảnh, clip thật của dự án làm hình cho video. Ghi chú từng file, kèm giây (`0:40 đánh trùm`), để AI chọn đúng đoạn. Clip ngang được đặt vừa khung dọc của Shorts.
 - Logo hiện ở góc video và ảnh bìa. Liên kết tự thêm vào mô tả video.
+- **Thư mục trên máy** (Dự án > Tư liệu): chọn thư mục của sản phẩm, ví dụ project Unity, thay cho thêm từng file. AI đọc tài liệu (MD, TXT, PDF, DOCX, XLSX, CSV) và bảng dữ liệu rồi ghi vào Kiến thức, tự lấy ảnh, clip, logo đẹp, chụp hình từng mô hình 3D (FBX, OBJ, GLB, GLTF, cần Blender) để biết đó là gì. Mô hình dùng được làm cảnh 3D xoay trong video. Thư mục được xem lại mỗi 30 phút.
+  - YouTool chỉ đọc, không sửa hay xóa gì trong thư mục đó, và không nhận cả ổ đĩa, thư mục người dùng hay thư mục hệ thống.
+  - Bỏ qua Library, Backend, thư mục ẩn, file có tên giống khóa hay mật khẩu; chuỗi giống khóa trong nội dung được che trước khi gửi cho AI. Việc che dựa vào mẫu nên không thay được việc cất khóa ở nơi khác.
+  - Nội dung đọc được gửi tới bộ não AI đã chọn. Việc đọc dùng tối đa một nửa hạn mức AI mỗi ngày, chưa xong thì mai đọc tiếp.
 - Các dự án chung kênh được xếp giờ đăng cách nhau ít nhất 3 giờ. Ngôn ngữ đặt theo kênh.
 - Tạm dừng thì dự án không viết thêm và không đăng. Kết thúc thì hủy các video chưa đăng; mở lại được.
 - File nằm trong `data/projects/`. Giới hạn: logo 20 MB, ảnh 40 MB, clip 4 GB.

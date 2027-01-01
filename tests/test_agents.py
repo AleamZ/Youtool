@@ -124,3 +124,15 @@ def test_settings_and_login(agents, monkeypatch):
         assert c.post("/api/ai/test").status_code == 400
         assert c.post("/api/settings", json={"codex_auth": "x"}).status_code == 400
     assert login.main([]) == 2
+
+
+def test_pictures(agents, tmp_path):
+    """A picture given to either program reaches the model as a picture."""
+    from PIL import Image
+    f = tmp_path / "a.jpg"; Image.new("RGB", (64, 48), "red").save(f)
+    config.put("claude_auth", "key"); config.put("anthropic_key", "sk-dung"); config.put("codex_auth", "key"); config.put("codex_key", "sk-dung")
+    for p in ("claude_agent", "codex"):
+        AI.seen.clear(); config.put("ai_provider", p)
+        assert ai.ask(ai.Ping, "s", "xem ảnh 7", "ảnh", [f]).ok
+        body = json.dumps(next(b for _, _, b in AI.seen if "xem " in json.dumps(b, ensure_ascii=False)), ensure_ascii=False)
+        assert ("image/jpeg" in body or "data:image" in body) and "xem ảnh 7" in body, p

@@ -85,7 +85,7 @@ class Scene(M):
     stat: str = Field(description="Cho 'stat': con số lớn, ví dụ '73%'; nếu không thì ''")
     bars: list[Bar] = Field(description="Cho 'bars': 2-6 cột; nếu không thì []")
     objects: list[Obj3D] = Field(description="Cho 'blender': 1-8 vật thể 3D; nếu không thì []")
-    video_prompt: str = Field(description="Cho 'ai_video', 'ai_image', 'model3d': mô tả cảnh quay, bức ảnh hoặc MỘT vật thể bằng tiếng Anh. Cho 'asset': số của tư liệu. Nếu không thì ''")
+    video_prompt: str = Field(description="Cho 'ai_video', 'ai_image', 'model3d': mô tả cảnh quay, bức ảnh hoặc MỘT vật thể bằng tiếng Anh. Cho 'asset': số của tư liệu, hoặc m kèm số của mô hình. Nếu không thì ''")
 
     @model_validator(mode="after")
     def complete(self):

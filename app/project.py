@@ -175,6 +175,7 @@ def preview(pid, aid) -> Path:
 
 def public() -> list[dict]:
     """Everything the dashboard shows about projects."""
+    from . import local
     out = []
     for p in db.q("SELECT * FROM projects ORDER BY status='closed',id"):
         d = engine.desk(pid=p["id"])
@@ -182,6 +183,7 @@ def public() -> list[dict]:
         row["files"] = db.q("SELECT id,kind,name,note,width,height,duration FROM assets WHERE project_id=? ORDER BY id", p["id"])
         row["published"] = engine.progress("videos", d)
         row["next"] = db.one(f"SELECT COUNT(*) n, MIN(publish_at) at FROM videos WHERE status IN {engine.LIVE} AND {engine.mine(d)}")
+        row["folders"] = local.public(p["id"])
         row["phases"], row["notes"] = phases.public(p["id"]), phases.notes(p["id"])
         if p["status"] != "closed":
             own = db.loads(p["settings"], {})

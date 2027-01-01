@@ -202,12 +202,14 @@ def context(ch) -> dict:
             "ngon_ngu_chinh": main_lang(ch), "cac_ngon_ngu": cfg(ch, "languages"), "so_video_moi_tuan": cfg(ch, "videos_per_week")}
 
 
-def product(p) -> dict:
-    """What the AI may know about a project."""
-    from . import phases
+def product(p, about="") -> dict:
+    """What the AI may know about a project. `about` is the subject at hand, to pick the models that matter for it."""
+    from . import local, phases
+    mods = local.models_for(p["id"], about, 80 if about else 40)
     return {"ten": p["name"], "mo_ta": p["brief"], "khan_gia": p["audience"], "lien_ket": p["links"].split(),
             "tu_lieu": [{"so": a["id"], "loai": {"image": "ảnh", "clip": "clip"}[a["kind"]], "ten": a["name"], "noi_dung": a["note"],
                          **({"dai_giay": round(a["duration"])} if a["duration"] else {})} for a in assets(p["id"])],
+            **({"thu_muc_tren_may": d} if (d := local.outline(p["id"])) else {}), **({"mo_hinh_3d_trong_san_pham": mods} if mods else {}),
             "kien_thuc": phases.knowledge(p["id"])}
 
 
@@ -216,7 +218,7 @@ def assets(pid) -> list[dict]:
 
 
 ABOUT = ("Đây là dự án cho một sản phẩm của chủ kênh, mô tả trong du_an. Mọi nội dung phải giúp người xem biết, hiểu và muốn thử sản phẩm đó, nhưng vẫn đáng xem với người chưa biết nó. "
-         "Chỉ nói tính năng, giá, ngày ra mắt có trong mo_ta, kien_thuc từ chủ kênh hoặc có nguồn; thiếu thì bỏ qua, không đoán. kien_thuc do AI nghiên cứu chỉ để định hướng, dữ kiện trong đó phải có URL mới được dùng.\n")
+         "Chỉ nói tính năng, giá, ngày ra mắt có trong mo_ta, kien_thuc từ chủ kênh hoặc có nguồn; thiếu thì bỏ qua, không đoán. kien_thuc từ tài liệu nội bộ là thật nhưng không phải để công bố hết: chỉ nói điều đã có trong sản phẩm, không hé lộ kế hoạch, số liệu kinh doanh hay chi tiết kỹ thuật. kien_thuc do AI nghiên cứu chỉ để định hướng, dữ kiện trong đó phải có URL mới được dùng.\n")
 
 
 # ---- các bước công việc ---------------------------------------------------
@@ -236,6 +238,16 @@ def job_project_plan(pid):
 def job_project_step(sid):
     from . import phases
     phases.run_step(sid)
+
+
+def job_folder_scan(fid):
+    from . import local
+    local.scan(fid)
+
+
+def job_folder_look(fid):
+    from . import local
+    local.look(fid)
 
 
 def job_strategy(cid):
@@ -322,6 +334,13 @@ def job_ideas(cid):
     db.log(f"Đã thêm {min(n, len(r.ideas))} ý tưởng video{at(ch)}")
 
 
+LOCAL_MODELS = 6
+
+
+def can_show_models() -> bool:
+    return bool(shutil.which("blender"))  # cần Blender để đọc file mô hình của game
+
+
 def max_3d() -> int:
     return 8 if unity.chosen() else 3  # Unity dựng bằng card đồ họa nên nhanh hơn nhiều
 
@@ -330,10 +349,13 @@ def script_prompt(v) -> str:
     ch = desk_of(v)
     p, lang, ln = proj(ch), main_lang(ch), config.LANGS
     vis = ["title (chữ lớn, dùng cho mở đầu)", "points (2-4 ý)", "stat (một con số lớn)", "bars (biểu đồ cột)", "quote"]
-    real = product(p)["tu_lieu"] if p else []
+    its = product(p, f"{v['title']} {v['angle']}") if p else {}
+    real, mods = its.get("tu_lieu", []), its.get("mo_hinh_3d_trong_san_pham", []) if can_show_models() else []
     if real:
         vis.append("asset (ảnh hoặc clip thật của sản phẩm trong tu_lieu; video_prompt là số của tư liệu, ví dụ '12', hoặc '12@35' để lấy clip từ giây 35; "
                    "chọn tư liệu đúng với lời đọc theo noi_dung, không đoán nội dung khi noi_dung để trống; dùng cho ít nhất một nửa số cảnh, được dùng lại clip dài)")
+    if mods:
+        vis.append(f"asset với video_prompt là số của mô hình trong mo_hinh_3d_trong_san_pham, ví dụ 'm57' (mô hình thật của sản phẩm xoay trên bục, tối đa {LOCAL_MODELS} cảnh; dùng khi lời đọc nói đúng về nhân vật hoặc vật đó)")
     if config.get("use_blender"):
         vis.append(f"blender (cảnh 3D từ khối cơ bản; mặt đất z=0, vật chính quanh gốc tọa độ, các vật không che hay chạm nhau, video dọc thì x trong khoảng -1.5 đến 1.5, tối đa {max_3d()} cảnh mỗi video, dùng khi hình khối thật sự giúp hiểu)")
     if config.get("use_ai_video"):
@@ -345,7 +367,7 @@ def script_prompt(v) -> str:
     size = "4-7 cảnh, tổng lời đọc 90-130 từ, dưới 50 giây" if v["format"] == "short" else "12-22 cảnh, tổng lời đọc 700-1100 từ"
     own = ("\n" + ABOUT + ("Ảnh AI và cảnh 3D chỉ để minh họa ý, không được giới thiệu như hình thật của sản phẩm. " if real else
                            "Chưa có ảnh hay clip thật của sản phẩm, đừng tả hình như thể đang chiếu sản phẩm. ")
-           + "Kết bằng một lời mời ngắn, mô tả video có các liên kết của dự án.\n" + data({"du_an": product(p)})) if p else ""
+           + "Kết bằng một lời mời ngắn, mô tả video có các liên kết của dự án.\n" + data({"du_an": its})) if p else ""
     return (f"Viết kịch bản hoàn chỉnh bằng {ln[lang]} cho video '{v['title']}'. Góc nhìn: {v['angle']}\nĐộ dài: {size}.\n"
             "Câu đầu phải nêu ngay điều gây tò mò, không chào hỏi. Lời đọc viết để nghe: câu ngắn, số viết thành chữ. "
             f"Đổi kiểu hình thường xuyên.\nKiểu hình được dùng: {'; '.join(vis)}." + own)
@@ -353,11 +375,15 @@ def script_prompt(v) -> str:
 
 def normalize(s: dict, pid=None) -> dict:
     """Keep expensive shots inside the limits, whatever the script asks for, and real material to what the project has."""
-    have = {str(a["id"]) for a in assets(pid)} if pid else set()
+    from . import local
+    have, turns = {str(a["id"]) for a in assets(pid)} if pid else set(), LOCAL_MODELS
     left = {"blender": max_3d() if config.get("use_blender") else 0, "ai_video": config.get("ai_clips_per_video") if config.get("use_ai_video") else 0,
             "ai_image": config.get("ai_images_per_video") if config.get("use_ai_image") else 0, "model3d": config.get("ai_models_per_video") if gen.provider() else 0}
     for sc in s["scenes"]:
-        if sc["visual"] == "asset" and sc["video_prompt"].strip().lstrip("#").split("@")[0] not in have:
+        name = sc["video_prompt"].strip().lstrip("#").split("@")[0]
+        if sc["visual"] == "asset" and name[:1] == "m" and name[1:].isdigit() and turns and can_show_models() and local.has_model(pid, int(name[1:])):
+            turns -= 1
+        elif sc["visual"] == "asset" and name not in have:
             sc["visual"] = "title"
         if sc["visual"] in left:
             if left[sc["visual"]] <= 0:
@@ -684,8 +710,9 @@ def save_report(body, f, ch):
 
 
 def job_cleanup(_):
-    from . import project
+    from . import local, project
     project.sweep()
+    local.sweep()
     for v in db.q("SELECT v.id, MAX(o.published) p, MIN(o.extras_done) e FROM videos v JOIN outputs o ON o.video_id=v.id AND o.kind!='dub' WHERE v.status='published' GROUP BY v.id"):
         root = db.DATA / "videos" / str(v["id"])
         if v["e"] and v["p"] and v["p"] < time.time() - 30 * 86400 and root.exists():
@@ -881,6 +908,8 @@ def tick():
     if config.get("paused"):
         return
     provider, now = config.get("ai_provider"), time.time()
+    from . import local
+    local.tick()
     local = datetime.now(config.tz())
     if db.one("SELECT 1 FROM channels WHERE status='ok'") and (config.get("last_stats") or 0) < now - 6 * 3600:
         config.put("last_stats", now)

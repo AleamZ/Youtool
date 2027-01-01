@@ -23,13 +23,13 @@ def notes(pid) -> list[dict]:
     return db.q("SELECT id,title,text,source,updated FROM notes WHERE project_id=? ORDER BY id", pid)
 
 
-def knowledge(pid, total=24000) -> list[dict]:
-    """What goes into a prompt: the owner's notes first, then the newest of the AI's."""
+def knowledge(pid, total=45000) -> list[dict]:
+    """What goes into a prompt: the owner's notes first, then their documents, then the newest of the AI's."""
     out = []
-    for n in db.q("SELECT * FROM notes WHERE project_id=? ORDER BY source='ai', CASE source WHEN 'ai' THEN -updated ELSE id END", pid):
+    for n in db.q("SELECT * FROM notes WHERE project_id=? ORDER BY CASE source WHEN 'user' THEN 0 WHEN 'file' THEN 1 ELSE 2 END, CASE source WHEN 'ai' THEN -updated ELSE id END", pid):
         t = n["text"][:max(0, min(8000, total))]
         total -= len(t)
-        out.append({"so": n["id"], "ten": n["title"], "tu": "AI nghiên cứu" if n["source"] == "ai" else "chủ kênh", "noi_dung": t + ("… (đã cắt bớt)" if len(t) < len(n["text"]) else "")})
+        out.append({"so": n["id"], "ten": n["title"], "tu": {"ai": "AI nghiên cứu", "file": "tài liệu nội bộ"}.get(n["source"], "chủ kênh"), "noi_dung": t + ("… (đã cắt bớt)" if len(t) < len(n["text"]) else "")})
     return out
 
 

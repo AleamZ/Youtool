@@ -7,10 +7,10 @@ from typing import Literal
 
 from pydantic import Field
 
-from . import ai, config, db, engine, mcp_server, phases, project
+from . import ai, config, db, engine, local, mcp_server, phases, project
 from .schemas import M
 
-ROUNDS = 4
+ROUNDS = 6
 SETTINGS = mcp_server.ALLOWED | {"require_approval", "privacy"}  # khóa API và hạn mức chi tiêu không đổi được qua chat
 
 HELP = {
@@ -33,6 +33,9 @@ HELP = {
     "step_done": "đánh dấu xong một bước loại user khi chủ kênh nói đã làm: id = số bước",
     "step_drop": "bỏ bước: id = số bước",
     "note_save": "ghi kiến thức chủ kênh vừa cho biết về sản phẩm: id = số ghi chú cần thay hoặc 0 để tạo mới, title, text = toàn bộ nội dung",
+    "file_find": "tìm trong thư mục trên máy của dự án, theo tên, mô tả và nội dung: text = từ khóa, key = doc/code/image/clip/model hoặc rỗng. Dùng khi du_an chưa đủ để trả lời",
+    "file_read": "đọc một file tìm được: id = so của file, value = đọc từ ký tự thứ mấy (rỗng là từ đầu)",
+    "folder_add": "cho dự án đọc thêm một thư mục trên máy: value = đường dẫn đúng như chủ kênh gõ",
     "strategy": "lập lại chiến lược: id = số dự án hoặc 0, các video chưa viết kịch bản bị hủy",
     "report": "viết báo cáo ngay", "stats": "lấy số liệu mới ngay",
     "pause": "tạm dừng mọi việc", "start": "chạy tiếp",
@@ -40,12 +43,12 @@ HELP = {
 NAMES = {"project_add": "Tạo dự án", "video_add": "Thêm video", "video_read": "Đọc video", "video_rewrite": "Sửa kịch bản", "video_title": "Đổi tiêu đề", "video_time": "Đổi giờ đăng",
          "video_approve": "Duyệt đăng video", "video_cancel": "Hủy video", "goal_add": "Thêm mục tiêu", "goal_close": "Kết thúc mục tiêu", "setting": "Đổi cài đặt",
          "strategy": "Lập lại chiến lược", "plan": "Lập kế hoạch", "phase_add": "Thêm phase", "phase_start": "Chạy phase", "phase_drop": "Bỏ phase", "step_add": "Thêm bước",
-         "step_done": "Xong bước", "step_drop": "Bỏ bước", "note_save": "Ghi kiến thức", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
+         "step_done": "Xong bước", "step_drop": "Bỏ bước", "note_save": "Ghi kiến thức", "file_find": "Tìm trong máy", "file_read": "Đọc file", "folder_add": "Cho AI đọc thư mục", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
 
 
 class Action(M):
     do: Literal["project_add", "video_add", "video_read", "video_rewrite", "video_title", "video_time", "video_approve", "video_cancel", "goal_add", "goal_close", "setting",
-                "strategy", "plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_done", "step_drop", "note_save", "report", "stats", "pause", "start"]
+                "strategy", "plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_done", "step_drop", "note_save", "file_find", "file_read", "folder_add", "report", "stats", "pause", "start"]
     id: int = Field(description="Số của video, mục tiêu, dự án, phase, bước hoặc ghi chú, tùy việc; 0 nếu không dùng")
     title: str = Field(description="'' nếu không dùng")
     text: str = Field(description="'' nếu không dùng")
@@ -67,10 +70,12 @@ Chủ kênh đang nhắn trực tiếp cho bạn trong khung chat. Trả lời b
 - Việc ngoài danh sách (khóa API, đăng nhập, hạn mức chi tiêu, cài phần mềm) thì nói họ làm ở trang Cài đặt.
 Các việc làm được:
 """ + "\n".join(f"- {k}: {v}" for k, v in HELP.items())
-INSIDE = {"plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_done", "step_drop", "note_save"}  # chỉ dùng khi đang mở một dự án
+INSIDE = {"plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_done", "step_drop", "note_save", "file_find", "file_read", "folder_add"}  # chỉ dùng khi đang mở một dự án
+READS = {"video_read", "file_find", "file_read"}  # chỉ xem, không đổi gì
 OWN = {"video_add", "goal_add", "setting", "strategy", "plan", "phase_add"}  # id là số dự án
 PROJECT = """
 Chủ kênh đang ở trong dự án '{}'. Mọi lệnh là về dự án này, trừ khi họ nói khác.
+- Dự án có thu_muc_tren_may thì bạn đọc được các thư mục đó bằng file_find và file_read; đừng nói là không truy cập được máy. Chưa có thì chỉ họ thêm ở mục Tư liệu, hoặc dùng folder_add.
 - Bạn biết du_an (mô tả, tư liệu, kiến thức) và ke_hoach (phase, bước, đang tới đâu). Trả lời dựa vào đó, nêu đúng tình trạng thật.
 - Họ muốn có kế hoạch hoặc đổi cả kế hoạch thì dùng plan. Chỉ sửa vài chỗ thì dùng phase_ và step_.
 - Họ cho biết thông tin mới về sản phẩm thì lưu bằng note_save, không thêm điều họ không nói.
@@ -82,7 +87,7 @@ def _risky(a: dict) -> bool:
     """Steps that put something on YouTube without review or can't be taken back get one button press from the owner."""
     if a["do"] == "plan":
         return phases.has_open(a["id"])
-    return a["do"] in ("video_approve", "video_cancel", "strategy", "phase_drop", "step_drop") or (a["do"] == "setting" and a["key"] == "require_approval" and a["value"].strip().lower() != "true") or (
+    return a["do"] in ("video_approve", "video_cancel", "strategy", "phase_drop", "step_drop", "folder_add") or (a["do"] == "setting" and a["key"] == "require_approval" and a["value"].strip().lower() != "true") or (
         a["do"] == "setting" and a["key"] == "privacy" and "public" in a["value"])
 
 
@@ -95,7 +100,7 @@ def label(a: dict) -> str:
         return "Thay các phase chưa xong bằng kế hoạch mới" if _risky(a) else "Lập kế hoạch"
     if a["do"] == "setting" and _risky(a):
         return "Đăng video ở chế độ công khai" if a["key"] == "privacy" else "Cho AI tự đăng, không chờ bạn duyệt"
-    about = f"#{a['id']} {v['title']}" if v else f"{a['key']} = {a['value']}" if a["do"] == "setting" else a["title"] or a["text"]
+    about = f"#{a['id']} {v['title']}" if v else f"{a['key']} = {a['value']}" if a["do"] == "setting" else a["value"] if a["do"] == "folder_add" else a["title"] or a["text"]
     return NAMES[a["do"]] + (f": {about[:120]}" if about else "")
 
 
@@ -117,6 +122,13 @@ def perform(a: dict, ch) -> str:
         pid = engine.pkey(engine.must_desk(cid, engine.pkey(ch)))
         if do == "plan":
             return f"Kế hoạch mới có {phases.make(ch, a['text'] or a['title'])} phase, xem ở mục Kế hoạch" + (". YouTool đang tạm dừng nên chưa chạy" if config.get("paused") else "")
+        if do == "file_find":
+            return json.dumps(local.search(pid, a["text"] or a["title"] or a["value"], a["key"].strip()), ensure_ascii=False)[:20000] or "[]"
+        if do == "file_read":
+            return json.dumps(local.read(pid, n, int(a["value"]) if a["value"].strip().isdigit() else 0), ensure_ascii=False)
+        if do == "folder_add":
+            local.add(pid, a["value"] or a["text"])
+            return "Đã thêm thư mục, AI bắt đầu đọc"
         if do == "phase_add":
             return f"Đã thêm phase #{phases.add_phase(pid, a['title'], a['text'])}"
         if do == "step_add":
@@ -183,7 +195,7 @@ def _safe(a: dict, ch) -> dict:
         r = {**a, "label": label(a), "state": "done", "result": perform(a, ch)}
     except Exception as e:  # lệnh sai không được làm hỏng cuộc trò chuyện
         r = {**a, "label": label(a), "state": "failed", "result": str(e)[:300] or type(e).__name__}
-    if a["do"] != "video_read":
+    if a["do"] not in READS:
         db.log(f"Lệnh qua chat: {r['label']}. {r['result'][:200]}", "info" if r["state"] == "done" else "warn")
     return r
 
@@ -299,7 +311,7 @@ def _later(mid, n, a, ch):
 def messages(cid: int = 0, pid: int = 0) -> list[dict]:
     rows = db.q(f"SELECT id,ts,role,text,actions,state FROM chat WHERE {_where(engine.desk(cid, pid))} ORDER BY id DESC LIMIT 60")[::-1]
     for r in rows:
-        r["actions"] = [{k: a[k] for k in ("label", "state", "result")} | {"n": i} for i, a in enumerate(db.loads(r["actions"], [])) if a["do"] != "video_read"]
+        r["actions"] = [{k: a[k] for k in ("label", "state", "result")} | {"n": i} for i, a in enumerate(db.loads(r["actions"], [])) if a["do"] not in READS]
     return rows
 
 

@@ -9,5 +9,6 @@ openai-codex-cli-bin==0.180.0
 pillow==13.0.0
 playwright==1.66.1
 pydantic==2.14.4
+pypdf==7.4.2
 uvicorn==0.58.0
 tzdata; sys_platform == "win32"

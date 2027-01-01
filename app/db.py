@@ -35,8 +35,15 @@ CREATE TABLE IF NOT EXISTS projects(       -- mỗi sản phẩm một dự án;
 CREATE TABLE IF NOT EXISTS assets(
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, kind TEXT NOT NULL, file TEXT NOT NULL, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
   width INTEGER, height INTEGER, duration REAL, created REAL NOT NULL);  -- kind: logo | image | clip
-CREATE TABLE IF NOT EXISTS notes(          -- kiến thức của dự án; source: user | ai
+CREATE TABLE IF NOT EXISTS notes(          -- kiến thức của dự án; source: user | file | ai
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'user', created REAL NOT NULL, updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS folders(        -- thư mục trên máy mà dự án được đọc; chỉ đọc
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, path TEXT NOT NULL, settings TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', scanned REAL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS files(          -- kind: doc | code | image | clip | model; state: new | look | seen | done | skip | error
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, folder_id INTEGER NOT NULL, rel TEXT NOT NULL, kind TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, state TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '', what TEXT NOT NULL DEFAULT '', use INTEGER NOT NULL DEFAULT 0, rank INTEGER NOT NULL DEFAULT 0, edited INTEGER NOT NULL DEFAULT 0,
+  asset_id INTEGER, note_id INTEGER, created REAL NOT NULL, UNIQUE(folder_id, rel));
+CREATE INDEX IF NOT EXISTS files_of ON files(project_id, kind, state);
 CREATE TABLE IF NOT EXISTS phases(         -- status: todo | running | done | dropped
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, name TEXT NOT NULL, goal TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'todo', created REAL NOT NULL, started REAL, finished REAL);
