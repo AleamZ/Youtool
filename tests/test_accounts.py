@@ -64,7 +64,7 @@ def test_no_dodging(world, tmp_path, monkeypatch):
 def test_plans_wait_or_use_backup(world, monkeypatch):
     db.run("DELETE FROM accounts"); config.put("ai_provider", "codex"); config.put("codex_auth", "plan"); calls, models = [], []
     def call(provider, system, prompt, schema, note, images=()):
-        calls.append(provider); models.append(config.get("ai_model"))
+        calls.append(provider); models.append(ai.own(provider, "model"))
         if provider == "codex": raise ai._tired("codex", True, "You've hit your usage limit. Try again later.")
         return '{"ok": true}'
     monkeypatch.setattr(ai, "_call", call); ask = lambda: ai.ask(ai.Ping, "s", "p", "n")
@@ -74,8 +74,8 @@ def test_plans_wait_or_use_backup(world, monkeypatch):
     assert e.value.wait > 3000 and calls == ["codex"]
     with pytest.raises(ai.AIError, match="hết lượt"): ask()
     assert calls == ["codex"]  # không gọi nữa, cũng không tự nhảy sang gói hai
-    config.put("ai_backup", "anthropic"); config.put("backup_model", "claude-sonnet-5-6"); config.put("anthropic_key", "k")
-    assert ask().ok and calls == ["codex", "anthropic"] and models[-1] == "claude-sonnet-5-6" and config.get("ai_model") != "claude-sonnet-5-6"
+    config.put("ai_backup", "anthropic"); config.put("anthropic_model", "claude-sonnet-5-6"); config.put("anthropic_key", "k")
+    assert ask().ok and calls == ["codex", "anthropic"] and models[-1] == "claude-sonnet-5-6" and models[0] == config.get("codex_model")
     with pytest.raises(ai.AIError): ai.test()  # kiểm tra là kiểm tra bộ não chính
     accounts.prefer(x); assert "tai-khoan" in accounts.plan_env("codex_plan")["CODEX_HOME"]; h = accounts.home(accounts.of(x)); assert h.exists()
     with pytest.raises(ValueError): accounts.remove(rs[0]["id"])
@@ -117,3 +117,28 @@ def test_plan_has_no_daily_cap_and_shows_who(world, web, tmp_path, monkeypatch):
     assert d["codex_plan"]["0"] == {"ok": True, "email": "a@example.com", "plan": "plus"} and d["claude_plan"]["0"]["email"] == "b@example.com" and "bi-mat" not in r.text
     accounts.add("meshy_key", "", "msy_abcdefghijklmnop1234"); p = accounts.public()
     assert p["meshy_key"][0]["tail"] == "1234" and p["claude_plan"][0]["tier"] == "may" and "abcdefgh" not in json.dumps(p)
+
+
+def test_each_brain_keeps_its_own_settings(world, monkeypatch):
+    from app import models
+    for k, v in {"ai_model": "c", "ai_effort": "high", "ai_research": False, "backup_model": "gpt-rieng", "ai_provider": "claude_agent", "ai_backup": "openai"}.items(): config.put(k, v)
+    config.split_brains(); config.split_brains()
+    assert config.get("claude_model") == "claude-opus-5-6" and config.get("openai_model") == "gpt-rieng" and config.get("codex_effort") == config.get("claude_effort") == "high" and not ai.own("anthropic", "research")
+    assert not db.q("SELECT 1 FROM settings WHERE key IN ('ai_model','backup_model')") and config.get("codex_model") == "gpt-6.2-sol"
+    # danh sách model lấy từ dịch vụ
+    asked = []
+    def get(url, timeout, params=None, headers=None):
+        asked.append((url, (params or {}).get("after_id"))); rq = httpx.Request("GET", url)
+        if "elevenlabs" in url or "/v1/models" in url and "xi-api-key" in headers:
+            return httpx.Response(200, json=[{"model_id": "a", "name": "A", "can_do_text_to_speech": True, "languages": [{"language_id": "en"}]}, {"model_id": "b", "can_do_text_to_speech": False}], request=rq)
+        if "x-api-key" in headers:
+            last = params.get("after_id") == "m1"
+            return httpx.Response(200, json={"data": [{"id": "m2" if last else "m1", "display_name": "M", "capabilities": {"effort": {"supported": True, "low": {"supported": True}, "max": {"supported": False}}}}], "has_more": not last, "last_id": "m1"}, request=rq)
+        return httpx.Response(200, json={"data": [{"id": "text-embedding-3"}, {"id": "gpt-x"}]}, request=rq)
+    monkeypatch.setattr(models.httpx, "get", get); models._kept.clear(); db.run("DELETE FROM accounts")
+    with pytest.raises(ValueError, match="Thêm tài khoản"): models.offered("openai_model")
+    config.put("openai_key", "k"); config.put("anthropic_key", "k"); config.put("elevenlabs_key", "k")
+    r = models.offered("openai_model"); assert r["free"] and [(m["id"], m["other"]) for m in r["models"]] == [("gpt-x", False), ("text-embedding-3", True)]
+    n = len(asked); models.offered("openai_model"); assert len(asked) == n; config.put("openai_base", "https://khac/v1"); models.offered("openai_model"); assert asked[-1][0] == "https://khac/v1/models"
+    r = models.offered("claude_model", "key"); assert [m["id"] for m in r["models"]] == ["m1", "m2"] and r["models"][0]["efforts"] == ["low"] and not r["free"] and config.get("claude_auth") == "plan"
+    assert models.offered("elevenlabs_model")["models"] == [{"id": "a", "name": "A", "note": "Không có Tiếng Việt"}]

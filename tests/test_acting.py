@@ -37,7 +37,7 @@ def sea(world, tmp_path, monkeypatch):
         if note == "duyệt nội dung": return json.dumps({"ok": True, "score": 90, "issues": []})
         if note == "đọc dáng nhân vật": return json.dumps({"front": 2, "body": "mermaid", "waist": 40, "neck": 62, "head_x": 50, "head_half": 15})
         return json.dumps({"visible": True, "left_x": 35, "left_y": 50, "right_x": 65, "right_y": 50, "half_w": 8, "half_h": 8, "mouth_x": 50, "mouth_y": 30, "mouth_half": 6})
-    config.put("ai_provider", "anthropic"); config.put("ai_research", False); monkeypatch.setattr(ai, "_call", call)
+    config.put("ai_provider", "anthropic"); config.put("anthropic_research", False); monkeypatch.setattr(ai, "_call", call)
     pid = project.create("Pearl", "Game nuôi tiên cá")
     fo = db.insert("folders", project_id=pid, path=str(tmp_path))
     for n, role in ((1, "character"), (2, "creature"), (3, "building")):

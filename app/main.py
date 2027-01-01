@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from . import accounts, activity, ai, cast, chat, config, db, engine, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube, version
+from . import models as offers
 
 STATIC = Path(__file__).with_name("static")
 mcp_app = None
@@ -502,6 +503,13 @@ def ai_test():
     mark, text = tools.ai_mark(), ai.test()
     config.put("ai_ok", mark)
     return {"text": text}
+
+
+@web.get("/api/models/{what}", dependencies=OWNER)
+def model_list(what: str, auth: str = "", again: bool = False):
+    if what not in offers.ASK:
+        raise HTTPException(404)
+    return offers.offered(what, auth, again)
 
 
 @web.get("/api/ai/login/{which}", dependencies=OWNER)

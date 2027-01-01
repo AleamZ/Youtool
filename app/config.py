@@ -18,15 +18,19 @@ SECRET_KEYS = {"anthropic_key", "openai_key", "codex_key", "elevenlabs_key", "fa
 ACCOUNT_KEYS = {"anthropic_key", "openai_key", "codex_key", "elevenlabs_key", "fal_key", "image_key", "meshy_key", "hyper3d_key"}  # mỗi dịch vụ giữ được nhiều tài khoản, xem accounts.py
 INTERNAL = {"admin_hash", "mcp_token", "session_key"}
 
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
 DEFAULTS = {
     # vận hành
     "paused": True, "timezone": "Asia/Ho_Chi_Minh", "report_hour": 8, "publish_hour": 19,
     "videos_per_week": 3, "require_approval": False, "privacy": "public",
     "languages": ["vi"], "report_language": "vi", "niche": "", "forbidden": "",
     # bộ não
-    "ai_backup": "", "backup_model": "", "ai_provider": "none", "ai_model": "claude-opus-5-6", "ai_effort": "medium", "ai_research": True,
-    "claude_auth": "plan", "codex_auth": "plan", "codex_model": "gpt-6.2-sol", "codex_key": "",
-    "anthropic_key": "", "openai_key": "", "openai_base": "https://api.openai.com/v1",
+    "ai_backup": "", "ai_provider": "none",  # mỗi cách kết nối giữ cấu hình riêng, đổi qua lại không mất
+    "claude_auth": "plan", "claude_model": "claude-opus-5-6", "claude_effort": "medium", "claude_research": True,
+    "codex_auth": "plan", "codex_model": "gpt-6.2-sol", "codex_effort": "medium", "codex_research": True, "codex_key": "",
+    "anthropic_key": "", "anthropic_model": "claude-opus-5-6", "anthropic_effort": "medium", "anthropic_research": True,
+    "openai_key": "", "openai_model": "", "openai_base": "https://api.openai.com/v1",
     # giọng đọc
     "elevenlabs_key": "", "elevenlabs_model": "eleven_v4", "voices": {},
     # hình ảnh
@@ -112,7 +116,7 @@ def put(key: str, value) -> None:
 
 _RANGES = {"report_hour": (0, 23), "publish_hour": (0, 23), "videos_per_week": (1, 21), "ai_clips_per_video": (0, 10), "ai_images_per_video": (0, 20), "ai_models_per_video": (0, 5),
            "cap_ai_calls": (0, 5000), "cap_ai_usd": (0, 10000), "cap_voice_chars": (0, 10_000_000), "cap_ai_clips": (0, 500), "cap_ai_images": (0, 1000), "cap_ai_models": (0, 100)}
-_CHOICES = {"model3d_by": ("none", "meshy", "hyper3d"), "engine_3d": ("auto", "unity", "blender"), "privacy": ("public", "unlisted", "private"), "ai_effort": ("low", "medium", "high", "xhigh", "max"),
+_CHOICES = {"model3d_by": ("none", "meshy", "hyper3d"), "engine_3d": ("auto", "unity", "blender"), "privacy": ("public", "unlisted", "private"), "claude_effort": EFFORTS, "codex_effort": EFFORTS, "anthropic_effort": EFFORTS,
             "ai_provider": ("none", "claude_agent", "codex", "anthropic", "openai", "mcp", "demo"),
             "ai_backup": ("", "claude_agent", "codex", "anthropic", "openai"),
             "claude_auth": ("plan", "key"), "codex_auth": ("plan", "key"), "google_client_type": ("web", "desktop")}
@@ -185,6 +189,27 @@ def check_password(pw: str) -> bool:
     return bool(h) and hmac.compare_digest(h, _hash(pw, bytes.fromhex(h.split(":")[0])))
 
 
+def split_brains() -> None:
+    """Model, effort and web search were once shared by every brain. Give each brain its own, keeping what fits it."""
+    had = {r["key"]: json.loads(r["value"]) for r in db.q("SELECT key,value FROM settings WHERE key IN ('ai_model','ai_effort','ai_research','backup_model')")}
+    if not had:
+        return
+    def model(p, m):
+        if p == "codex" or p == "openai" and m:
+            put(p + "_model", m)
+        elif p in ("claude_agent", "anthropic") and str(m).startswith("claude-"):
+            put("claude_model" if p == "claude_agent" else "anthropic_model", m)
+    if had.get("backup_model"):
+        model(get("ai_backup"), had["backup_model"])
+    if "ai_model" in had and get("ai_provider") != "codex":
+        model(get("ai_provider"), had["ai_model"])
+    for w in ("effort", "research"):
+        if "ai_" + w in had:
+            for p in ("claude", "codex", "anthropic"):
+                put(f"{p}_{w}", had["ai_" + w])
+    db.run("DELETE FROM settings WHERE key IN ('ai_model','ai_effort','ai_research','backup_model')")
+
+
 def bootstrap() -> None:
     if not get("admin_hash"):
         env = os.environ.get("YOUTOOL_PASSWORD", "")
@@ -195,6 +220,7 @@ def bootstrap() -> None:
     if get("ai_provider") == "claude_cli":  # tên cũ trước khi dùng Claude Agent SDK
         put("ai_provider", "claude_agent")
         put("claude_auth", "plan")
+    split_brains()
     from . import accounts
     accounts.adopt()
     if not get("mcp_token"):

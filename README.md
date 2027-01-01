@@ -152,6 +152,8 @@ Khi chạy 24/7 nên dùng API key, có hạn mức tiền mỗi ngày. Với g�
 - **Claude:** hạn mức của gói tính cho cách dùng cá nhân thông thường, và sản phẩm phục vụ người khác phải dùng API key. Xem https://code.claude.com/docs/en/legal-and-compliance
 - **ChatGPT:** OpenAI khuyên dùng API key cho việc tự động, chỉ dùng đăng nhập gói trên máy riêng đáng tin. Xem https://learn.chatgpt.com/docs/auth/ci-cd-auth
 
+**Mỗi bộ não một cấu hình:** cách đăng nhập, model, độ kỹ và tìm trên web lưu riêng cho từng bộ não, đổi qua lại không mất. Ô **Model** liệt kê model mà chính dịch vụ báo là dùng được, có ô tìm. Với dịch vụ kiểu OpenAI thì gõ được cả tên không có trong danh sách.
+
 **Nhiều tài khoản:** bộ não AI, ElevenLabs, ảnh AI, Meshy, Hyper3D và fal.ai đều thêm được nhiều tài khoản, tất cả ở **Cài đặt › Tài khoản**. Gói Claude và ChatGPT thì bấm **Đăng nhập thêm tài khoản**, trang đăng nhập chính thức mở ra và email hiện trong danh sách. Các dịch vụ còn lại chỉ cho phần mềm ngoài dùng API key, nên thêm bằng key.
 
 - API key trả phí: key đầu hết tiền hoặc không dùng được nữa thì YouTool chuyển sang key kế tiếp. Chỉ bị giới hạn tốc độ thì YouTool chờ, không chuyển.
