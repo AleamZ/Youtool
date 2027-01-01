@@ -29,8 +29,7 @@ HELP = {
     "phase_add": "thêm phase vào cuối kế hoạch: title, text = mốc cần đạt",
     "phase_start": "cho phase đang chờ chạy ngay: id = số phase",
     "phase_drop": "bỏ phase: id = số phase",
-    "step_add": "thêm bước: id = số phase, title, text = chi tiết, key = video/ai/user, format long/short nếu là video",
-    "step_done": "đánh dấu xong một bước loại user khi chủ kênh nói đã làm: id = số bước",
+    "step_add": "thêm bước: id = số phase, title, text = chi tiết, key = video/ai, format long/short nếu là video",
     "step_drop": "bỏ bước: id = số bước",
     "note_save": "ghi kiến thức chủ kênh vừa cho biết về sản phẩm: id = số ghi chú cần thay hoặc 0 để tạo mới, title, text = toàn bộ nội dung",
     "file_find": "tìm trong thư mục trên máy của dự án, theo tên, mô tả và nội dung: text = từ khóa, key = doc/code/image/clip/model hoặc rỗng. Dùng khi du_an chưa đủ để trả lời",
@@ -43,12 +42,12 @@ HELP = {
 NAMES = {"project_add": "Tạo dự án", "video_add": "Thêm video", "video_read": "Đọc video", "video_rewrite": "Sửa kịch bản", "video_title": "Đổi tiêu đề", "video_time": "Đổi giờ đăng",
          "video_approve": "Duyệt đăng video", "video_cancel": "Hủy video", "goal_add": "Thêm mục tiêu", "goal_close": "Kết thúc mục tiêu", "setting": "Đổi cài đặt",
          "strategy": "Lập lại chiến lược", "plan": "Lập kế hoạch", "phase_add": "Thêm phase", "phase_start": "Chạy phase", "phase_drop": "Bỏ phase", "step_add": "Thêm bước",
-         "step_done": "Xong bước", "step_drop": "Bỏ bước", "note_save": "Ghi kiến thức", "file_find": "Tìm trong máy", "file_read": "Đọc file", "folder_add": "Cho AI đọc thư mục", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
+         "step_drop": "Bỏ bước", "note_save": "Ghi kiến thức", "file_find": "Tìm trong máy", "file_read": "Đọc file", "folder_add": "Cho AI đọc thư mục", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
 
 
 class Action(M):
     do: Literal["project_add", "video_add", "video_read", "video_rewrite", "video_title", "video_time", "video_approve", "video_cancel", "goal_add", "goal_close", "setting",
-                "strategy", "plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_done", "step_drop", "note_save", "file_find", "file_read", "folder_add", "report", "stats", "pause", "start"]
+                "strategy", "plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_drop", "note_save", "file_find", "file_read", "folder_add", "report", "stats", "pause", "start"]
     id: int = Field(description="Số của video, mục tiêu, dự án, phase, bước hoặc ghi chú, tùy việc; 0 nếu không dùng")
     title: str = Field(description="'' nếu không dùng")
     text: str = Field(description="'' nếu không dùng")
@@ -70,7 +69,7 @@ Chủ kênh đang nhắn trực tiếp cho bạn trong khung chat. Trả lời b
 - Việc ngoài danh sách (khóa API, đăng nhập, hạn mức chi tiêu, cài phần mềm) thì nói họ làm ở trang Cài đặt.
 Các việc làm được:
 """ + "\n".join(f"- {k}: {v}" for k, v in HELP.items())
-INSIDE = {"plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_done", "step_drop", "note_save", "file_find", "file_read", "folder_add"}  # chỉ dùng khi đang mở một dự án
+INSIDE = {"plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_drop", "note_save", "file_find", "file_read", "folder_add"}  # chỉ dùng khi đang mở một dự án
 READS = {"video_read", "file_find", "file_read"}  # chỉ xem, không đổi gì
 OWN = {"video_add", "goal_add", "setting", "strategy", "plan", "phase_add"}  # id là số dự án
 PROJECT = """
@@ -79,25 +78,23 @@ Chủ kênh đang ở trong dự án '{}'. Mọi lệnh là về dự án này, 
 - Bạn biết du_an (mô tả, tư liệu, kiến thức) và ke_hoach (phase, bước, đang tới đâu). Trả lời dựa vào đó, nêu đúng tình trạng thật.
 - Họ muốn có kế hoạch hoặc đổi cả kế hoạch thì dùng plan. Chỉ sửa vài chỗ thì dùng phase_ và step_.
 - Họ cho biết thông tin mới về sản phẩm thì lưu bằng note_save, không thêm điều họ không nói.
-- Thiếu thông tin quan trọng để làm tốt thì hỏi, tối đa ba câu một lượt.
+- Chủ kênh muốn mọi thứ tự động. Thiếu thông tin thì tự chọn cách hợp lý nhất với thứ đang có, làm luôn rồi nói đã chọn gì. Không hỏi lại, không đưa danh sách để họ chọn, không giao việc cho họ.
 """
 
 
 def _risky(a: dict) -> bool:
     """Steps that put something on YouTube without review or can't be taken back get one button press from the owner."""
-    if a["do"] == "plan":
-        return phases.has_open(a["id"])
-    return a["do"] in ("video_approve", "video_cancel", "strategy", "phase_drop", "step_drop", "folder_add") or (a["do"] == "setting" and a["key"] == "require_approval" and a["value"].strip().lower() != "true") or (
+    return a["do"] in ("video_approve", "video_cancel", "folder_add") or (a["do"] == "setting" and a["key"] == "require_approval" and a["value"].strip().lower() != "true") or (
         a["do"] == "setting" and a["key"] == "privacy" and "public" in a["value"])
 
 
 def label(a: dict) -> str:
     v = a["id"] and a["do"].startswith("video_") and a["do"] != "video_add" and db.one("SELECT title FROM videos WHERE id=?", a["id"])
-    if a["do"] in ("phase_start", "phase_drop", "step_done", "step_drop"):
+    if a["do"] in ("phase_start", "phase_drop", "step_drop"):
         r = db.one(f"SELECT {'name' if a['do'].startswith('phase') else 'title'} t FROM {a['do'].split('_')[0]}s WHERE id=?", a["id"])
         return f"{NAMES[a['do']]}: {r['t'] if r else a['id']}"[:150]
     if a["do"] == "plan":
-        return "Thay các phase chưa xong bằng kế hoạch mới" if _risky(a) else "Lập kế hoạch"
+        return "Lập kế hoạch"
     if a["do"] == "setting" and _risky(a):
         return "Đăng video ở chế độ công khai" if a["key"] == "privacy" else "Cho AI tự đăng, không chờ bạn duyệt"
     about = f"#{a['id']} {v['title']}" if v else f"{a['key']} = {a['value']}" if a["do"] == "setting" else a["value"] if a["do"] == "folder_add" else a["title"] or a["text"]
@@ -135,8 +132,8 @@ def perform(a: dict, ch) -> str:
             return f"Đã thêm bước #{phases.add_step(pid, n, a['key'] or 'video', a['title'], a['text'], a['format'])}"
         if do == "note_save":
             return f"Đã lưu vào kiến thức dự án, ghi chú #{phases.save_note(pid, a['title'], a['text'], n or None)}"
-        {"phase_start": phases.start_phase, "phase_drop": phases.drop_phase, "step_done": phases.finish_step, "step_drop": phases.drop_step}[do](pid, n)
-        return {"phase_start": "Phase đã bắt đầu", "phase_drop": "Đã bỏ phần chưa làm của phase", "step_done": "Đã đánh dấu xong", "step_drop": "Đã bỏ bước"}[do]
+        {"phase_start": phases.start_phase, "phase_drop": phases.drop_phase, "step_drop": phases.drop_step}[do](pid, n)
+        return {"phase_start": "Phase đã bắt đầu", "phase_drop": "Đã bỏ phần chưa làm của phase", "step_drop": "Đã bỏ bước"}[do]
     if do == "project_add":
         return f"Đã tạo dự án #{project.create(a['title'], a['text'], '', a['value'], cid, a['key'])}. Thêm logo, ảnh và clip ở trang Dự án"
     if do == "video_add":

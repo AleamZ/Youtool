@@ -435,7 +435,7 @@ def cast_do(pid: int, xid: int, act: str):
 
 @web.post("/api/projects/{pid}/{what}/{id}/{act}", dependencies=OWNER)
 def plan_action(pid: int, what: str, id: int, act: str):
-    do = {("steps", "done"): phases.finish_step, ("steps", "drop"): phases.drop_step, ("steps", "retry"): phases.retry_step,
+    do = {("steps", "drop"): phases.drop_step, ("steps", "retry"): phases.retry_step,
           ("phases", "start"): phases.start_phase, ("phases", "drop"): phases.drop_phase}.get((what, act))
     if not do:
         raise HTTPException(404)

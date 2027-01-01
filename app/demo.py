@@ -32,7 +32,7 @@ def answer(schema, prompt):
     elif schema is Plan:
         d = dict(phases=[dict(name="Làm quen", goal="Đăng video đầu tiên", steps=[
             dict(kind="ai", title="Tìm hiểu người chơi", detail="Họ thích gì, hỏi gì", format=""),
-            dict(kind="user", title="Quay 3 clip gameplay", detail="Mỗi clip 30 giây", format=""),
+            dict(kind="ai", title="Chọn tư liệu cho video", detail="Dùng thứ đang có trong dự án", format=""),
             dict(kind="video", title="Game này chơi thế nào?", detail="Giới thiệu nhanh", format="short")]),
             dict(name="Đi sâu", goal="Hai video hướng dẫn", steps=[
                 dict(kind="video", title="Ba mẹo cho người mới", detail="Dễ làm theo", format="long"),

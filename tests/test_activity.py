@@ -32,3 +32,12 @@ def test_stuck_and_waiting(world, web):
     assert [x["why"] for x in p["stuck"]] == ["Hỏng", "Giữ"] and p["stuck"][1]["video"] == v and p["you"][0]["video"] == w
     assert web.post(f"/api/jobs/{p['stuck'][0]['job']}/retry").status_code == 200 and activity.public()["projects"][a]["waiting"] >= 1
     assert web.post(f"/api/jobs/{p['stuck'][0]['job']}/retry").status_code == 400 and web.post("/api/jobs/1/x").status_code == 404
+
+
+def test_retry_a_step_from_the_card(world, web):
+    from app import phases
+    p = project.create("A", "x"); f = phases.add_phase(p, "Một"); s = phases.add_step(p, f, "ai", "Tìm hiểu"); phases.start_phase(p, f)
+    db.update("steps", s, status="failed"); config.put("paused", True)
+    j = db.insert("jobs", kind="project_step", ref=s, status="failed", run_at=0, error="Hỏng", updated=time.time())
+    x = activity.public()["projects"][p]["stuck"][0]; assert x["job"] == j and x["auto"]
+    activity.retry(j); assert db.one("SELECT status s FROM steps WHERE id=?", s)["s"] == "running"

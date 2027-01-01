@@ -23,7 +23,7 @@ class Strategy(M):
 
 
 class Step(M):
-    kind: Literal["video", "ai", "user"] = Field(description="video: YouTool làm và đăng; ai: nghiên cứu, phân tích; user: việc của chủ kênh")
+    kind: Literal["video", "ai"] = Field(description="video: YouTool làm và đăng; ai: nghiên cứu, phân tích, ra quyết định")
     title: str
     detail: str = Field(description="Video: góc nhìn. Việc khác: cần làm gì, xong khi nào")
     format: Literal["", "long", "short"] = Field(description="Chỉ dùng cho video")

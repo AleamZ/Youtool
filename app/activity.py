@@ -70,9 +70,62 @@ def _video(kind, ref) -> int | None:
     return ref if kind in ("script", "render") else None
 
 
+AGAIN, TRIES = 6 * 3600, 3  # việc hỏng tự làm lại sau 6 giờ, tối đa 3 lần
+KEPT = ("script", "render", "publish")  # việc gắn với một video
+PLANNED = ("project_strategy", "project_plan", "strategy", "ideas", "stats", "report", "cleanup", "folder_scan", "folder_look")  # engine tự xếp lại khi còn cần
+
+
+def spent(v) -> bool:
+    """A broken video the app won't try again by itself: it was tried enough, or a post may be half done and a retry could post it twice."""
+    return v["tries"] >= TRIES or _posting(v["id"])
+
+
+def _posting(vid) -> bool:
+    return bool(db.one("""SELECT 1 FROM outputs o WHERE o.video_id=? AND (o.youtube_id IS NOT NULL OR o.upload_url IS NOT NULL
+        OR EXISTS(SELECT 1 FROM jobs WHERE kind='publish' AND ref=o.id AND status='failed'))""", vid))
+
+
+def _last(vid) -> float:
+    return db.one("SELECT COALESCE(MAX(updated),0) t FROM jobs WHERE kind IN('script','render') AND ref=?", vid)["t"]
+
+
+def revive(now: float):
+    """Try broken work again without asking. A video that keeps failing its checks is dropped, never posted."""
+    for v in db.q("SELECT id,title,status,script,tries FROM videos WHERE status IN('failed','held') AND demo=0"):
+        if _last(v["id"]) > now - AGAIN:
+            continue
+        if spent(v):
+            if v["status"] == "held" and not _posting(v["id"]):
+                db.update("videos", v["id"], status="cancelled")
+                db.log(f"Bỏ video '{v['title']}': làm lại {TRIES} lần vẫn chưa đạt", "warn")
+            continue
+        made = db.one("SELECT 1 FROM outputs WHERE video_id=?", v["id"])
+        status = "scripted" if v["script"] and (made or v["status"] == "failed") else "planned"  # bị giữ lại vì kịch bản chưa đạt thì viết mới
+        db.run("DELETE FROM jobs WHERE status='failed' AND kind IN('script','render') AND ref=?", v["id"])
+        db.update("videos", v["id"], status=status, error="", tries=v["tries"] + 1)
+        db.enqueue("render" if status == "scripted" else "script", v["id"])
+        db.log(f"Tự làm lại video '{v['title']}', lần {v['tries'] + 1}")
+    for s in db.q("SELECT s.id,s.title,s.tries FROM steps s JOIN phases f ON f.id=s.phase_id WHERE s.kind='ai' AND s.status='failed' AND s.tries<? AND f.status IN('running','done')", TRIES):
+        j = db.one("SELECT MAX(updated) t FROM jobs WHERE kind='project_step' AND ref=?", s["id"])
+        if (j["t"] or 0) > now - AGAIN:
+            continue
+        db.run("DELETE FROM jobs WHERE status='failed' AND kind='project_step' AND ref=?", s["id"])
+        db.update("steps", s["id"], status="running", result="", tries=s["tries"] + 1)
+        db.enqueue("project_step", s["id"])
+        db.log(f"Tự làm lại bước '{s['title']}', lần {s['tries'] + 1}")
+
+
+def _again(j) -> float | None:
+    """When a failed job is tried again by itself. None: never."""
+    if j["kind"] == "project_step":
+        s = db.one("SELECT tries FROM steps WHERE id=?", j["ref"])
+        return j["updated"] + AGAIN if s and s["tries"] < TRIES else None
+    return j["updated"] + AGAIN if j["kind"] in PLANNED else None
+
+
 def public() -> dict:
     """{"now": [...], "projects": {id: {"now", "next", "waiting", "stuck", "you"}}}; project 0 is the channel's own work."""
-    from . import cast, config, phases
+    from . import cast, config
     out = {p["id"]: {"now": [], "next": None, "waiting": 0, "stuck": [], "you": []} for p in db.q("SELECT id FROM projects WHERE status!='closed'")}
     out[0] = {"now": [], "next": None, "waiting": 0, "stuck": [], "you": []}
     rows = db.q("SELECT * FROM jobs WHERE status IN('running','queued') OR (status='failed' AND updated>?) ORDER BY status='running' DESC,run_at", time.time() - 3 * 86400)
@@ -88,29 +141,29 @@ def public() -> dict:
             p["waiting"] += 1
             if not p["next"]:
                 p["next"] = {**x, "at": j["run_at"] if j["run_at"] > time.time() + 30 else None, "why": j["error"][:200]}
-        elif j["kind"] not in ("script", "render", "publish") and not db.one("SELECT 1 FROM jobs WHERE kind=? AND ref IS ? AND id>?", j["kind"], j["ref"], j["id"]):  # video hỏng được tính ở dưới
-            p["stuck"].append({**x, "why": j["error"][:200]})
+        elif j["kind"] in PLANNED and j["updated"] < time.time() - AGAIN - 600:
+            continue  # quá giờ mà không được xếp lại nghĩa là không còn cần
+        elif j["kind"] not in KEPT and not db.one("SELECT 1 FROM jobs WHERE kind=? AND ref IS ? AND id>?", j["kind"], j["ref"], j["id"]):  # video hỏng được tính ở dưới
+            p["stuck"].append({**x, "why": j["error"][:200], "auto": _again(j)})
     if cast.state["do"] and cast.state["pid"] in out:
         out[cast.state["pid"]]["now"].append({"job": None, "project": cast.state["pid"], "work": CAST[cast.state["do"]], "about": "", "video": None, "step": "", "since": cast.state["at"], "stopping": False, "can_stop": False})
     for c in db.q("SELECT project_id,ts FROM chat WHERE state='working'"):
         if (pid := c["project_id"] or 0) in out:
             out[pid]["now"].append({"job": None, "project": pid, "work": "Trả lời bạn trong khung chat", "about": "", "video": None, "step": "", "since": c["ts"], "stopping": False, "can_stop": False})
-    for v in db.q("SELECT id,title,status,error,project_id FROM videos WHERE status IN('failed','held')"):
+    for v in db.q("SELECT id,title,status,error,project_id,tries FROM videos WHERE status IN('failed','held')"):
         if (pid := v["project_id"] or 0) in out:
-            out[pid]["stuck"].append({"job": None, "project": pid, "work": "Video bị lỗi" if v["status"] == "failed" else "Video đang giữ lại", "about": v["title"], "video": v["id"], "why": (v["error"] or "")[:200]})
+            out[pid]["stuck"].append({"job": None, "project": pid, "work": "Video bị lỗi" if v["status"] == "failed" else "Video đang giữ lại", "about": v["title"], "video": v["id"], "why": (v["error"] or "")[:200], "auto": None if spent(v) else _last(v["id"]) + AGAIN})
     if config.get("require_approval"):
         for v in db.q("SELECT id,title,project_id FROM videos WHERE status='ready' AND approved=0 AND demo=0"):
             if (pid := v["project_id"] or 0) in out:
                 out[pid]["you"].append({"text": f"Duyệt video: {v['title']}", "video": v["id"]})
-    for pid, p in out.items():
-        if pid:
-            p["you"] += [{"text": x, "video": None} for x in phases.waiting(pid)]
     return {"now": [x for p in out.values() for x in p["now"]], "projects": out}
 
 
 def retry(jid: int):
     if not db.run("UPDATE jobs SET status='queued', attempts=0, run_at=?, error='' WHERE id=? AND status='failed' AND kind NOT IN('script','render','publish')", time.time(), jid):
         raise ValueError("Việc này không còn để chạy lại")
+    db.run("UPDATE steps SET status='running', result='', tries=0 WHERE status='failed' AND id=(SELECT ref FROM jobs WHERE id=? AND kind='project_step')", jid)
 
 
 def drop(jid: int):

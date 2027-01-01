@@ -48,7 +48,7 @@ def test_orders(say, web):
     url = f"/api/chat/{m['id']}/0"
     assert web.post(url, json={"yes": True}).status_code == 200 and db.one("SELECT status s FROM videos")["s"] == "cancelled"
     assert web.post(url, json={"yes": True}).status_code == 400
-    for a in (act("setting", key="require_approval", value="false"), act("setting", key="privacy", value='"public"'), act("strategy"), act("video_approve", id=1)):
+    for a in (act("setting", key="require_approval", value="false"), act("setting", key="privacy", value='"public"'), act("video_approve", id=1)):
         assert say("x", ("a", a), ("b",))["actions"][0]["state"] == "pending", a
 
 

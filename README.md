@@ -52,14 +52,15 @@ Sáu bước, mỗi bước tự đánh dấu khi xong: chuẩn bị máy, bộ 
 - **Kết quả**: biểu đồ, số liệu từng video và báo cáo hằng ngày.
 - **Cài đặt**: kênh, bộ não AI, dựng video (Unity, Blender, ảnh AI, mô hình 3D, giọng đọc), chế độ đăng, hạn mức, nhật ký, MCP và mật khẩu.
 
-Đầu mỗi trang hiện AI đang làm gì, ở dự án nào, đã tới bước nào và dự án nào đang kẹt hoặc chờ bạn. Bấm **Dừng dự án này** để dừng ngay tại đó: AI dừng sau bước đang làm, phần đã xong được giữ, bật lại thì làm tiếp. Video đang tải lên YouTube thì luôn được tải cho xong. Trong từng dự án có việc kế tiếp, việc kẹt kèm lý do, nút **Thử lại** và **Bỏ qua**.
+Đầu mỗi trang hiện AI đang làm gì, ở dự án nào, đã tới bước nào và dự án nào đang kẹt hoặc chờ bạn. Bấm **Dừng dự án này** để dừng ngay tại đó: AI dừng sau bước đang làm, phần đã xong được giữ, bật lại thì làm tiếp. Video đang tải lên YouTube thì luôn được tải cho xong. Trong từng dự án có việc kế tiếp, việc bị lỗi kèm lý do và giờ tự thử lại.
 
 ## Dự án
 
 Mỗi sản phẩm (ví dụ một game) là một dự án, gồm mô tả, khán giả, liên kết, logo, ảnh chụp, clip, mục tiêu, lịch đăng và chiến lược riêng. Nhiều dự án có thể chung một kênh, hoặc mỗi dự án một kênh.
 
 - Mở dự án là một khung làm việc: cột chính để ra lệnh cho AI, bên phải là Kế hoạch, Tư liệu, Kiến thức, Video và Thiết lập. Mỗi dự án có cuộc trò chuyện riêng.
-- Kế hoạch chia thành các phase nhỏ, mỗi phase có các bước: video (YouTool tự làm và đăng), nghiên cứu (AI làm, kết quả lưu vào Kiến thức) và việc của bạn. Phase này xong thì phase sau tự chạy; việc của bạn không chặn video. Xong hết thì AI lập tiếp theo mục tiêu.
+- Kế hoạch chia thành các phase nhỏ, mỗi phase có các bước video (YouTool tự làm và đăng) và bước nghiên cứu, quyết định (AI làm, kết quả lưu vào Kiến thức). Không có bước nào giao cho bạn: chỗ cần chọn thì AI tự chọn và ghi lại đã chọn gì. Phase này xong thì phase sau tự chạy, xong hết thì AI lập tiếp theo mục tiêu.
+- Việc bị lỗi tự làm lại sau 6 giờ, tối đa 3 lần, không cần bấm gì. Chỉ video có thể đã đăng dở trên YouTube mới chờ bạn xem, để không đăng trùng. Đăng nhập, key và tiền vẫn là việc của bạn.
 - Kiến thức là những gì AI đọc trước khi lập kế hoạch và viết kịch bản: bạn gõ, thêm từ file .txt, .md, hoặc bảo AI ghi nhớ.
 - AI chỉ nói về sản phẩm theo mô tả bạn ghi, và dùng ảnh, clip thật của dự án làm hình cho video. Ghi chú từng file, kèm giây (`0:40 đánh trùm`), để AI chọn đúng đoạn. Clip ngang được đặt vừa khung dọc của Shorts.
 - Logo hiện ở góc video và ảnh bìa. Liên kết tự thêm vào mô tả video.
@@ -76,7 +77,7 @@ Mỗi sản phẩm (ví dụ một game) là một dự án, gồm mô tả, kh�
 
 ## Chat để ra lệnh
 
-Nút **Chat với AI** có ở mọi trang. Nhắn bằng lời thường để thêm video, sửa kịch bản, đổi tiêu đề, giờ đăng, mục tiêu, lịch, tạm dừng, chạy tiếp hoặc hỏi tình hình. Mỗi lệnh hiện kết quả thật bên dưới câu trả lời. Duyệt đăng, hủy video, lập lại chiến lược, chuyển sang công khai và tắt duyệt tay cần bạn bấm **Xác nhận**. Chat không đổi được khóa API và hạn mức chi tiêu. Mỗi tin nhắn tính vào hạn mức AI trong ngày, và chat vẫn dùng được khi hệ thống đang tạm dừng.
+Nút **Chat với AI** có ở mọi trang. Nhắn bằng lời thường để thêm video, sửa kịch bản, đổi tiêu đề, giờ đăng, mục tiêu, lịch, tạm dừng, chạy tiếp hoặc hỏi tình hình. Mỗi lệnh hiện kết quả thật bên dưới câu trả lời. Duyệt đăng, hủy video, cho AI đọc thêm thư mục, chuyển sang công khai và tắt duyệt tay cần bạn bấm **Xác nhận**. Chat không đổi được khóa API và hạn mức chi tiêu. Mỗi tin nhắn tính vào hạn mức AI trong ngày, và chat vẫn dùng được khi hệ thống đang tạm dừng.
 
 ## Thử trước, không cần key
 
@@ -188,7 +189,7 @@ Tất cả nằm trong **Cài đặt > Dựng video**, mỗi công cụ một ô
 
 ## Cách phần mềm giữ an toàn cho kênh
 
-- Mỗi kịch bản được chấm lại. Bản không đạt được viết lại một lần, nếu vẫn không đạt thì giữ lại chờ bạn xem.
+- Mỗi kịch bản được chấm lại. Bản không đạt được viết lại một lần, nếu vẫn không đạt thì không đăng: YouTool viết bản mới sau 6 giờ, tối đa 3 lần, rồi bỏ video đó.
 - Hết hạn mức ngày thì việc tự dời sang hôm sau.
 - Mất kết nối khi đang tải lên thì tải tiếp phần còn lại, không đăng hai lần.
 - Sau khi nghỉ lâu, video được giãn ra chứ không đăng dồn.

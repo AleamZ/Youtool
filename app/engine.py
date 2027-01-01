@@ -656,15 +656,13 @@ def todos() -> list[dict]:
         for d in desks(ch):  # kênh chỉ làm dự án thì không cần mục tiêu chung
             if (d.project or not projects(ch)) and not (d.project and phases.has_open(pkey(d))) and not db.one("SELECT 1 FROM goals WHERE status='active' AND " + mine(d)):
                 add(f"Đặt ít nhất một mục tiêu{at(d)}", f"duan-{pkey(d)}-caidat" if d.project else "duan-0")
-            for x in phases.waiting(pkey(d)) if d.project else []:
-                add(f"{d.project['name']}: {x}", f"duan-{pkey(d)}")
     if not config.get("elevenlabs_key") and config.get("ai_provider") != "demo":
         add("Nhập ElevenLabs API key để có giọng đọc", "caidat-hinh-giong")
     if not db.one("SELECT 1 FROM channels") and config.get("ai_provider") != "demo":
         add("Kết nối kênh YouTube", "caidat-kenh")
     for x in [f"Đăng nhập Google lại cho kênh {c['title']}" for c in db.q("SELECT title FROM channels WHERE status='need_login'")]:
         add(x, "caidat-kenh")
-    n = db.one("SELECT COUNT(*) n FROM videos WHERE status='held'")["n"]
+    n = sum(activity.spent(v) for v in db.q("SELECT id,status,tries FROM videos WHERE status='held'"))
     if n:
         add(f"Xem {n} video đang bị giữ lại", "video")
     if config.get("require_approval"):
@@ -782,7 +780,7 @@ def resume_video(vid) -> str:
     db.run("DELETE FROM jobs WHERE status='failed' AND ((kind IN('script','render') AND ref=?) OR (kind='publish' AND ref IN(SELECT id FROM outputs WHERE video_id=?)))", vid, vid)
     db.run("UPDATE outputs SET upload_url=NULL WHERE video_id=? AND youtube_id IS NULL AND upload_url LIKE 'studio:%'", vid)  # chủ kênh đã xem bản nháp
     status = "ready" if outs else "scripted" if v["script"] else "planned"
-    db.update("videos", vid, status=status, approved=1, error="")
+    db.update("videos", vid, status=status, approved=1, error="", tries=0)
     if status != "ready":
         db.enqueue("render" if status == "scripted" else "script", vid)
     return status
@@ -979,6 +977,8 @@ def tick():
     provider, now = config.get("ai_provider"), time.time()
     from . import local
     local.tick()
+    if provider not in ("none", "mcp", "demo"):
+        activity.revive(now)
     local = datetime.now(config.tz())
     if db.one("SELECT 1 FROM channels WHERE status='ok'") and (config.get("last_stats") or 0) < now - 6 * 3600:
         config.put("last_stats", now)
@@ -1151,6 +1151,8 @@ def _tick():
 
 def start() -> list[threading.Thread]:
     stop.clear()
+    from . import phases
+    phases.adopt()
     db.run("UPDATE jobs SET status='queued' WHERE status='running'")  # tiếp tục việc dở sau khi khởi động lại
     ts = [threading.Thread(target=_loop, args=(f,), daemon=True) for f in (_tick, lambda: _work(False), lambda: _work(True))]
     for t in ts:
