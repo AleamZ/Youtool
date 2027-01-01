@@ -48,9 +48,19 @@ Sáu bước, mỗi bước tự đánh dấu khi xong: chuẩn bị máy, bộ 
 - **Tổng quan**: việc cần bạn, video kế tiếp, chọn **Chờ tôi duyệt** hay **AI tự đăng**, số liệu và mục tiêu.
 - **Video**: video cần xem, sắp đăng và đã đăng. Yêu cầu thêm một video ở đây.
 - **Lịch đăng**: lịch tháng của video đã đăng và sắp đăng. Bấm vào video để xem hoặc đổi giờ.
-- **Kế hoạch**: mục tiêu, chủ đề, lịch đăng, ngôn ngữ và chiến lược của AI.
+- **Dự án**: mỗi sản phẩm một dự án, và nội dung chung của kênh. Mục tiêu, lịch đăng và chiến lược nằm trong từng dự án.
 - **Kết quả**: biểu đồ, số liệu từng video và báo cáo hằng ngày.
 - **Cài đặt**: kênh, bộ não AI, dựng video (Unity, Blender, ảnh AI, mô hình 3D, giọng đọc), chế độ đăng, hạn mức, nhật ký, MCP và mật khẩu.
+
+## Dự án
+
+Mỗi sản phẩm (ví dụ một game) là một dự án, gồm mô tả, khán giả, liên kết, logo, ảnh chụp, clip, mục tiêu, lịch đăng và chiến lược riêng. Nhiều dự án có thể chung một kênh, hoặc mỗi dự án một kênh.
+
+- AI chỉ nói về sản phẩm theo mô tả bạn ghi, và dùng ảnh, clip thật của dự án làm hình cho video. Ghi chú từng file, kèm giây (`0:40 đánh trùm`), để AI chọn đúng đoạn. Clip ngang được đặt vừa khung dọc của Shorts.
+- Logo hiện ở góc video và ảnh bìa. Liên kết tự thêm vào mô tả video.
+- Các dự án chung kênh được xếp giờ đăng cách nhau ít nhất 3 giờ. Ngôn ngữ đặt theo kênh.
+- Tạm dừng thì dự án không viết thêm và không đăng. Kết thúc thì hủy các video chưa đăng; mở lại được.
+- File nằm trong `data/projects/`. Giới hạn: logo 20 MB, ảnh 40 MB, clip 4 GB.
 
 ## Chat để ra lệnh
 

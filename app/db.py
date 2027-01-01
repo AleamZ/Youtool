@@ -20,15 +20,21 @@ CREATE TABLE IF NOT EXISTS channels(
 CREATE TABLE IF NOT EXISTS goals(
   id INTEGER PRIMARY KEY, text TEXT NOT NULL, metric TEXT NOT NULL DEFAULT '',
   target REAL, deadline TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active',
-  created REAL NOT NULL, channel_id INTEGER);
+  created REAL NOT NULL, channel_id INTEGER, project_id INTEGER);
 CREATE TABLE IF NOT EXISTS campaigns(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, strategy TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'active', created REAL NOT NULL, channel_id INTEGER);
+  status TEXT NOT NULL DEFAULT 'active', created REAL NOT NULL, channel_id INTEGER, project_id INTEGER);
 CREATE TABLE IF NOT EXISTS videos(
   id INTEGER PRIMARY KEY, campaign_id INTEGER, title TEXT NOT NULL, angle TEXT NOT NULL DEFAULT '',
   format TEXT NOT NULL DEFAULT 'long', status TEXT NOT NULL DEFAULT 'planned',
   script TEXT, qa TEXT, error TEXT NOT NULL DEFAULT '', publish_at REAL, demo INTEGER NOT NULL DEFAULT 0,
-  approved INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, channel_id INTEGER);
+  approved INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, channel_id INTEGER, project_id INTEGER);
+CREATE TABLE IF NOT EXISTS projects(       -- mỗi sản phẩm một dự án; project_id NULL ở bảng khác: nội dung chung của kênh
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, brief TEXT NOT NULL DEFAULT '', audience TEXT NOT NULL DEFAULT '', links TEXT NOT NULL DEFAULT '',
+  channel_id INTEGER, settings TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'active', created REAL NOT NULL);  -- active | paused | closed
+CREATE TABLE IF NOT EXISTS assets(
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, kind TEXT NOT NULL, file TEXT NOT NULL, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+  width INTEGER, height INTEGER, duration REAL, created REAL NOT NULL);  -- kind: logo | image | clip
 CREATE TABLE IF NOT EXISTS outputs(
   id INTEGER PRIMARY KEY, video_id INTEGER NOT NULL, language TEXT NOT NULL,
   kind TEXT NOT NULL,                       -- main | channel | dub
@@ -64,13 +70,15 @@ _migrating = threading.Lock()
 def _migrate(c: sqlite3.Connection) -> None:
     """Bring a database from before channels had campaigns of their own up to date."""
     cols = lambda t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")}
-    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats"):
+    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos"):
         return
     c.execute("BEGIN IMMEDIATE")
     try:
         for t in ("goals", "campaigns", "videos"):
             if "channel_id" not in cols(t):
                 c.execute(f"ALTER TABLE {t} ADD COLUMN channel_id INTEGER")
+            if "project_id" not in cols(t):
+                c.execute(f"ALTER TABLE {t} ADD COLUMN project_id INTEGER")
         if "follows" not in cols("channels"):
             c.execute("ALTER TABLE channels ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'")
             c.execute("ALTER TABLE channels ADD COLUMN follows INTEGER")

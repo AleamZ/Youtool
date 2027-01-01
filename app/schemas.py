@@ -57,17 +57,17 @@ class Bar(M):
 
 class Scene(M):
     narration: str = Field(description="Lời đọc của cảnh, 1-4 câu")
-    visual: Literal["title", "points", "stat", "bars", "quote", "blender", "ai_video", "ai_image", "model3d"]
+    visual: Literal["title", "points", "stat", "bars", "quote", "blender", "ai_video", "ai_image", "model3d", "asset"]
     heading: str = Field(description="Chữ lớn trên màn hình, tối đa 60 ký tự")
     points: list[str] = Field(description="Cho 'points': 2-4 ý ngắn; nếu không thì []")
     stat: str = Field(description="Cho 'stat': con số lớn, ví dụ '73%'; nếu không thì ''")
     bars: list[Bar] = Field(description="Cho 'bars': 2-6 cột; nếu không thì []")
     objects: list[Obj3D] = Field(description="Cho 'blender': 1-8 vật thể 3D; nếu không thì []")
-    video_prompt: str = Field(description="Cho 'ai_video', 'ai_image', 'model3d': mô tả cảnh quay, bức ảnh hoặc MỘT vật thể bằng tiếng Anh; nếu không thì ''")
+    video_prompt: str = Field(description="Cho 'ai_video', 'ai_image', 'model3d': mô tả cảnh quay, bức ảnh hoặc MỘT vật thể bằng tiếng Anh. Cho 'asset': số của tư liệu. Nếu không thì ''")
 
     @model_validator(mode="after")
     def complete(self):
-        need = {"points": self.points, "stat": self.stat, "bars": self.bars, "blender": self.objects, "ai_video": self.video_prompt, "ai_image": self.video_prompt, "model3d": self.video_prompt}
+        need = {"points": self.points, "stat": self.stat, "bars": self.bars, "blender": self.objects, "ai_video": self.video_prompt, "ai_image": self.video_prompt, "model3d": self.video_prompt, "asset": self.video_prompt}
         if self.visual in need and not need[self.visual]:
             raise ValueError(f"cảnh '{self.visual}' thiếu dữ liệu hình")
         if not self.narration.strip():

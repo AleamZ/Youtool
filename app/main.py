@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import os
+import secrets
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -12,8 +13,9 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
-from . import ai, chat, config, db, engine, gen, mcp_server, media, studio, tools, voice, youtube
+from . import ai, chat, config, db, engine, gen, mcp_server, media, project, studio, tools, voice, youtube
 
 STATIC = Path(__file__).with_name("static")
 mcp_app = None
@@ -111,15 +113,15 @@ def password(b: Password):
 # ---- dữ liệu --------------------------------------------------------------
 @web.get("/api/state", dependencies=OWNER)
 def state(channel: int = 0):
-    ch = engine.channel(channel)  # trang quản lý xem từng kênh một
+    ch = engine.desk(channel) or None  # trang quản lý xem từng kênh một
     k = engine.key(ch)
-    vids = db.q("SELECT id,title,angle,format,status,error,publish_at,demo,approved FROM videos WHERE status!='cancelled' AND channel_id IS ? ORDER BY COALESCE(publish_at,created) DESC LIMIT 100", k)
+    vids = db.q("SELECT id,title,angle,format,status,error,publish_at,demo,approved,project_id FROM videos WHERE status!='cancelled' AND channel_id IS ? ORDER BY COALESCE(publish_at,created) DESC LIMIT 100", k)
     outs = db.q("""SELECT o.id,o.video_id,o.language,o.kind,o.status,o.title,o.upload_url LIKE 'studio:%' draft,o.youtube_id,o.published,o.privacy,o.duration,o.audio_path IS NOT NULL audio,o.video_path IS NOT NULL video,
         o.srt_path IS NOT NULL srt, o.thumb_path IS NOT NULL thumb,(SELECT views FROM stats WHERE scope='video' AND ref=o.youtube_id ORDER BY day DESC LIMIT 1) views FROM outputs o ORDER BY o.kind='dub',o.kind='channel',o.id""")
     for v in vids:
         v["outputs"] = [o for o in outs if o["video_id"] == v["id"]]
     goals = engine.goals(ch)
-    return {"paused": config.get("paused"), "setup": tools.setup(bool(goals)), "results": engine.performance(ch, 30), "todo": engine.todos(), "channel": k, "goals": goals, "campaign": engine.campaign(ch), "videos": vids,
+    return {"paused": config.get("paused"), "setup": tools.setup(bool(goals) or bool(db.one("SELECT 1 FROM goals g JOIN projects p ON p.id=g.project_id WHERE g.status='active' AND p.status='active'"))), "results": engine.performance(engine.everything(ch), 30), "projects": project.public(), "todo": engine.todos(), "channel": k, "goals": goals, "campaign": engine.campaign(ch), "videos": vids,
             "chrome": studio.status, "found": [{k: f[k] for k in ("yt_id", "title", "label")} for f in studio.found()], "channels": db.q("SELECT id,title,yt_id,language,follows,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id"),
             "stats": db.q(f"SELECT day,SUM(views) views,SUM(subscribers) subscribers,SUM(watch_hours) watch_hours,{engine.CTR} ctr FROM stats WHERE scope='channel' AND ref IN({engine.GROUP}) GROUP BY day ORDER BY day", k, k),
             "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),
@@ -161,8 +163,8 @@ def video_edit(vid: int, b: Edit):
 
 
 @web.post("/api/settings", dependencies=OWNER)
-def settings(b: dict, channel: int = 0):
-    ch = engine.must_channel(channel)
+def settings(b: dict, channel: int = 0, project: int = 0):
+    ch = engine.must_desk(channel, project)
     clean = {k: config.validate(k, v) for k, v in b.items()}  # kiểm tra hết rồi mới lưu
     for k, v in clean.items():
         if k in config.CHANNEL_KEYS:
@@ -183,8 +185,8 @@ class Goal(BaseModel):
 
 
 @web.post("/api/goals", dependencies=OWNER)
-def goal(b: Goal, channel: int = 0):
-    gid = mcp_server.add_goal(b.text, b.metric, b.target, b.deadline, channel)
+def goal(b: Goal, channel: int = 0, project: int = 0):
+    gid = mcp_server.add_goal(b.text, b.metric, b.target, b.deadline, channel, project)
     engine.kick()
     return {"id": gid}
 
@@ -199,11 +201,87 @@ class NewVideo(BaseModel):
     title: str
     angle: str = ""
     format: str = "long"
+    project: int = 0
 
 
 @web.post("/api/videos", dependencies=OWNER)
 def new_video(b: NewVideo, channel: int = 0):
-    return {"id": mcp_server.add_video(b.title, b.angle, b.format, channel)}
+    return {"id": mcp_server.add_video(b.title, b.angle, b.format, channel, b.project)}
+
+
+# ---- dự án ------------------------------------------------------------------
+class Project(BaseModel):
+    name: str
+    brief: str = ""
+    audience: str = ""
+    links: str = ""
+    channel: int = 0
+    goal: str = ""
+    per_week: int = 2
+
+
+@web.post("/api/projects", dependencies=OWNER)
+def project_new(b: Project):
+    pid = project.create(b.name, b.brief, b.audience, b.links, b.channel, b.goal, b.per_week)
+    engine.kick()
+    return {"id": pid}
+
+
+@web.put("/api/projects/{pid}", dependencies=OWNER)
+def project_save(pid: int, b: Project):
+    project.save(pid, b.name, b.brief, b.audience, b.links, b.channel)
+    engine.kick()
+    return {"ok": True}
+
+
+@web.post("/api/projects/{pid}/status/{status}", dependencies=OWNER)
+def project_status(pid: int, status: str):
+    project.set_status(pid, status)
+    engine.kick()
+    return {"ok": True}
+
+
+@web.post("/api/projects/{pid}/files", dependencies=OWNER)
+async def project_upload(pid: int, req: Request, name: str, logo: bool = False):
+    """The file itself is the request body, so a long clip never sits in memory."""
+    await run_in_threadpool(project.get, pid)
+    cap = project.BIG["logo" if logo else project.kind_of(name)]
+    tmp, n = project.folder(pid) / f"tai-{secrets.token_hex(8)}", 0
+    try:
+        with open(tmp, "wb") as f:
+            async for part in req.stream():
+                n += len(part)
+                if n > cap:
+                    raise ValueError(f"File lớn quá {cap >> 20} MB")
+                await run_in_threadpool(f.write, part)
+        return {"id": await run_in_threadpool(project.add_file, pid, tmp, name, logo)}
+    finally:
+        for x in tmp.parent.glob(tmp.name + "*"):
+            x.unlink(missing_ok=True)
+
+
+class Note(BaseModel):
+    note: str
+
+
+@web.put("/api/projects/{pid}/files/{aid}", dependencies=OWNER)
+def project_note(pid: int, aid: int, b: Note):
+    db.update("assets", project.asset(pid, aid)["id"], note=b.note.strip()[:500])
+    return {"ok": True}
+
+
+@web.delete("/api/projects/{pid}/files/{aid}", dependencies=OWNER)
+def project_file_delete(pid: int, aid: int):
+    project.remove(pid, aid)
+    return {"ok": True}
+
+
+@web.get("/api/projects/{pid}/files/{aid}", dependencies=OWNER)
+def project_file(pid: int, aid: int, full: int = 0):
+    f = db.DATA / project.asset(pid, aid)["file"] if full else project.preview(pid, aid)
+    if not f.exists():
+        raise HTTPException(404)
+    return FileResponse(f, headers={"Cache-Control": "private, max-age=86400"})
 
 
 @web.post("/api/videos/{vid}/{action}", dependencies=OWNER)
@@ -247,12 +325,13 @@ def chat_confirm(mid: int, n: int, b: Answer):
 
 
 @web.post("/api/run/{kind}", dependencies=OWNER)
-def run_now(kind: str, channel: int = 0):
+def run_now(kind: str, channel: int = 0, project: int = 0):
     if kind not in ("report", "stats", "strategy"):
         raise HTTPException(404)
     if config.get("paused"):
         raise ValueError("Hệ thống đang tạm dừng. Hãy bấm Bắt đầu trước.")
-    db.enqueue(kind, None if kind == "stats" else engine.key(engine.must_channel(channel)))
+    d = engine.must_desk(channel, project)
+    db.enqueue(*(engine.strategy_job(d) if kind == "strategy" else (kind, None if kind == "stats" else engine.key(d))))
     return {"ok": True}
 
 
@@ -442,6 +521,8 @@ def channel(cid: int, b: Channel):
     if b.language not in config.LANGS:
         raise ValueError("Ngôn ngữ không được hỗ trợ")
     if b.follows:
+        if db.one("SELECT 1 FROM projects WHERE channel_id=? AND status!='closed'", cid):
+            raise ValueError("Kênh này đang có dự án. Hãy chuyển dự án sang kênh khác trước")
         to = db.one("SELECT follows FROM channels WHERE id=?", b.follows)
         if b.follows == cid or not to or to["follows"] or db.one("SELECT 1 FROM channels WHERE follows=?", cid):
             raise ValueError("Chỉ đăng bản dịch được từ một kênh có chiến dịch riêng, và kênh này không được có kênh khác đang theo")
@@ -469,12 +550,15 @@ def channel_remove(cid: int):
     db.run("UPDATE channels SET follows=NULL WHERE follows=?", cid)
     alone = not db.one("SELECT 1 FROM channels WHERE id!=?", cid)
     if not ch["follows"] and not alone:  # còn kênh khác thì việc của kênh này dừng hẳn, không chuyển sang kênh khác
-        db.run("UPDATE goals SET status='closed' WHERE channel_id=? AND status='active'", cid)
+        db.run("UPDATE goals SET status='closed' WHERE channel_id=? AND status='active' AND project_id IS NULL", cid)
         db.run("UPDATE campaigns SET status='archived' WHERE channel_id=? AND status='active'", cid)
         for v in db.q("SELECT id FROM videos WHERE channel_id=? AND status NOT IN('published','cancelled','demo_done')", cid):
             engine.cancel_video(v["id"])
+        to = db.one("SELECT id FROM channels WHERE id!=? AND follows IS NULL ORDER BY is_main DESC,id", cid)["id"]
+        db.run("UPDATE projects SET channel_id=?, status=CASE status WHEN 'active' THEN 'paused' ELSE status END WHERE channel_id=?", to, cid)  # giữ tư liệu, chờ chủ kênh chọn kênh mới
+        db.run("UPDATE goals SET channel_id=? WHERE channel_id=? AND project_id IS NOT NULL", to, cid)
     if alone:  # kênh duy nhất: giữ kế hoạch cho kênh kết nối sau
-        for t in ("goals", "campaigns", "videos"):
+        for t in ("goals", "campaigns", "videos", "projects"):
             db.run(f"UPDATE {t} SET channel_id=NULL WHERE channel_id=?", cid)
         db.run("UPDATE OR IGNORE reports SET channel_id=0 WHERE channel_id=?", cid)
     db.run("DELETE FROM chat WHERE channel_id=?", cid)

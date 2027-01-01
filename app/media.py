@@ -193,7 +193,24 @@ def draw(sc, state, caps, size, lang, pal, over_video):
         cl, cs = fit(caps[cap][2], lang, int(62 * U), W * .84, 2)
         for j, ln in enumerate(cl):
             put(d, W / 2, H * .82 + j * cs * 1.25, ln, lang, cs, rgb("#ffffff"), stroke=max(2, int(6 * U)))
+    if sc.get("logo"):
+        stamp(im, sc["logo"], lang)
     return im
+
+
+@lru_cache(8)
+def _mark(path, when, box) -> Image.Image:
+    im = Image.open(path).convert("RGBA")
+    im.thumbnail(box, Image.LANCZOS)
+    return im
+
+
+def stamp(im, path: Path, lang):
+    """The product's logo in the top corner."""
+    U = min(im.size) / 1080
+    m = _mark(str(path), path.stat().st_mtime, (int(260 * U), int(110 * U)))
+    gap = int(40 * U)
+    im.paste(m, (gap if lang == "ar" else im.width - gap - m.width, gap if im.width > im.height else int(im.height * .035)), m)
 
 
 # ---- nguồn hình 3D và AI --------------------------------------------------
@@ -303,6 +320,61 @@ def image_clip(sc, size) -> Path:
     return out
 
 
+def logo(pid) -> Path | None:
+    a = db.one("SELECT file FROM assets WHERE project_id=? AND kind='logo' ORDER BY id DESC LIMIT 1", pid) if pid else None
+    f = a and db.DATA / a["file"]
+    return f if f and f.exists() else None
+
+
+def pick_assets(script, pid) -> dict:
+    """Attach the project's real pictures and footage. A clip used again shows another part of it unless the script names the second."""
+    scenes, used = [], {}
+    for s in script["scenes"]:
+        if s["visual"] == "asset":
+            n, _, at = s["video_prompt"].strip().lstrip("#").partition("@")
+            a = db.one("SELECT * FROM assets WHERE id=? AND project_id=? AND kind!='logo'", int(n) if n.isdigit() else 0, pid or 0)
+            if a and (db.DATA / a["file"]).exists():
+                used[n] = i = used.get(n, -1) + 1
+                room = max(0.0, (a["duration"] or 0) - 8)
+                try:
+                    start = min(max(0.0, float(at)), max(0.0, (a["duration"] or 0) - 1))
+                except ValueError:
+                    start = (i * .382 + .05) % 1 * room  # mỗi lần một đoạn khác, trải đều cả clip
+                s = {**s, "asset": a, "start": round(start, 1)}
+            else:
+                db.log(f"Không thấy tư liệu {s['video_prompt']}, dùng cảnh chữ", "warn")
+        scenes.append(s)
+    return {**script, "scenes": scenes}
+
+
+def asset_clip(sc, size, dur) -> Path:
+    """Real material filling the frame. When its shape is too different, a blurred copy fills the rest instead of cutting half of it away."""
+    a, (W, H) = sc["asset"], size
+    src, clip = db.DATA / a["file"], a["kind"] == "clip"
+    secs = math.ceil(dur) + 1 if clip else 20
+    out = _cache("asset", [a["id"], size, sc["start"], secs])
+    if out.exists():
+        return out
+    ratio = (a["width"] / a["height"]) / (W / H)
+    near = .7 < ratio < 1.45
+    if near:
+        vf = f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},setsar=1[p]"
+    else:
+        fw, fh = (int(W * 1.35) // 2 * 2, -2) if ratio > 1 else (-2, int(H * .94) // 2 * 2)  # ảnh ngang trên khung dọc được phóng thêm một chút
+        vf = (f"[0:v]split[x][y];[x]scale={W // 8}:{H // 8}:force_original_aspect_ratio=increase,crop={W // 8 // 2 * 2}:{H // 8 // 2 * 2},gblur=sigma=7,eq=brightness=-0.15,scale={W}:{H}[b];"
+              f"[y]scale={fw}:{fh}:flags=lanczos,crop='min(iw,{W})':'min(ih,{H})'[f];[b][f]overlay=(W-w)/2:(H-h)/2,setsar=1[p]")
+    tmp = out.with_suffix(".part.mp4")
+    enc = ["-c:v", "libx264", "-preset", "fast", "-crf", 17, "-pix_fmt", "yuv420p", "-an", tmp]
+    if clip:
+        ff("-ss", sc["start"], "-t", secs, "-i", src, "-filter_complex", vf + f";[p]fps={FPS}[v]", "-map", "[v]", *enc)
+    else:
+        n = secs * FPS
+        ff("-i", src, "-filter_complex", vf + f";[p]scale={W * 2}:{H * 2},zoompan=z='1.05-0.05*cos(2*PI*on/{n})':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={n}:s={W}x{H}:fps={FPS}[v]",
+           "-map", "[v]", "-frames:v", n, *enc)
+    tmp.replace(out)
+    return out
+
+
 def order_models(script) -> dict:
     """Get the AI 3D models first, so Unity can render every 3D shot in one start."""
     scenes = []
@@ -371,9 +443,11 @@ def render_scene(sc, audio, caps, size, lang, pal, out: Path, in_unity=False):
             clip = ai_clip(sc, size, dur)
         elif sc["visual"] == "ai_image" and config.get("use_ai_image"):
             clip = image_clip(sc, size)
+        elif sc.get("asset"):
+            clip = asset_clip(sc, size, dur)
     except (RenderError, gen.GenError, httpx.HTTPError, subprocess.TimeoutExpired, ValueError, KeyError) as e:
         db.log(f"Dùng cảnh chữ thay cho {sc['visual']}: {e}", "warn")
-    if not clip and sc["visual"] in ("blender", "ai_video", "ai_image", "model3d"):
+    if not clip and sc["visual"] in ("blender", "ai_video", "ai_image", "model3d", "asset"):
         sc["visual"] = "title"
     if in_unity and not clip:
         back = unity_cached({"visual": ""}, size, pal)  # cảnh chữ và biểu đồ nằm trên nền động
@@ -419,18 +493,18 @@ def narrate(script, lang, work: Path) -> list[tuple[Path, list]]:
     return out
 
 
-def build(script, lang, fmt, seed, work: Path) -> dict:
+def build(script, lang, fmt, seed, work: Path, pid=None) -> dict:
     """Full render for one language. Finished scenes are kept, so a restart continues where it stopped."""
     work.mkdir(parents=True, exist_ok=True)
     size = (1080, 1920) if fmt == "short" else (1920, 1080)
     pal = PALETTES[seed % len(PALETTES)]
     clips = narrate(script, lang, work)
-    script = order_models(script)
+    script, mark = pick_assets(order_models(script), pid), logo(pid)
     in_unity = unity_prepare(script, size, pal)
     chunks, at = [], 0.0
     for i, (sc, (aud, caps)) in enumerate(zip(script["scenes"], clips)):
         seg = work / f"s{i:02}.mkv"
-        render_scene(sc, aud, caps, size, lang, pal, seg, in_unity)
+        render_scene({**sc, "logo": mark}, aud, caps, size, lang, pal, seg, in_unity)
         chunks += [(at + a, at + b, x) for a, b, x in caps]
         at += voice.duration(seg)
     lst = work / "list.txt"
@@ -443,7 +517,7 @@ def build(script, lang, fmt, seed, work: Path) -> dict:
        "-movflags", "+faststart", work / "video.part.mp4")
     (work / "video.part.mp4").replace(out)
     (work / "video.srt").write_text(voice.srt(chunks), encoding="utf-8")
-    thumbs = thumbnail(script["thumbnail_text"], lang, fmt, seed, work)
+    thumbs = thumbnail(script["thumbnail_text"], lang, fmt, seed, work, mark=mark)
     return {"video_path": str(out), "srt_path": str(work / "video.srt"), "thumb_path": str(thumbs[0]), "duration": voice.duration(out)}
 
 
@@ -487,7 +561,7 @@ def _cover(im, box):
     return im.crop((x, y, x + w, y + h))
 
 
-def thumbnail(text, lang, fmt, seed, work: Path, name="thumb-{}.jpg") -> list[Path]:
+def thumbnail(text, lang, fmt, seed, work: Path, name="thumb-{}.jpg", mark=None) -> list[Path]:
     """Three clearly different covers to choose from: text at the bottom, a solid colour panel, large centred text."""
     W, H = (1080, 1920) if fmt == "short" else (1280, 720)
     U, tall, out = min(W, H) / 720, H > W, []
@@ -522,6 +596,8 @@ def thumbnail(text, lang, fmt, seed, work: Path, name="thumb-{}.jpg") -> list[Pa
             y = H / 2 - fs * 1.12 * (len(lines) - 1) / 2 + fs * .35
             for i, ln in enumerate(lines):
                 put(d, W / 2, y + i * fs * 1.12, ln, lang, fs, rgb("#ffffff" if i % 2 == 0 else pal[2]), stroke=int(7 * U))
+        if mark:
+            stamp(im, mark, lang)
         f = work / name.format(n + 1)
         im.save(f, quality=90, format="JPEG")
         out.append(f)

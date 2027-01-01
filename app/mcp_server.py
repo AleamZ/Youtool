@@ -4,7 +4,7 @@ import json
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import config, db, engine, gen
+from . import config, db, engine, gen, project as projects
 from .schemas import Script, Strategy, Translation
 
 mcp = MCPServer("youtool", instructions="""Điều khiển một kênh YouTube tự vận hành. Bắt đầu bằng get_status.
@@ -12,6 +12,8 @@ Khi bộ não là 'mcp', bạn là người viết: tạo chiến lược (set_s
 needs_script gọi submit_script, và needs_translation gọi submit_translation cho từng ngôn ngữ còn thiếu. Công cụ sẽ tự đọc lời, dựng hình,
 kiểm tra kỹ thuật và đăng theo lịch. Không bịa số liệu; ghi URL nguồn. Kiểu hình khả dụng nằm trong get_status.
 Mỗi kênh có mục tiêu, chiến dịch và lịch riêng. get_status liệt kê các kênh trong cac_kenh; truyền channel (id) để chọn kênh, 0 là kênh đầu tiên.
+Dự án là một sản phẩm được quảng bá, có tư liệu, mục tiêu, chiến dịch riêng, nằm trong cac_du_an; truyền project (id) để làm việc với dự án, 0 là nội dung chung của kênh.
+Kiểu hình asset chiếu ảnh hoặc clip thật của dự án: video_prompt là số tư liệu, ví dụ '12' hoặc '12@35' (từ giây 35).
 Khóa API, đăng nhập và cài đặt chi tiêu chỉ đổi được trên trang quản lý.""")
 
 # Bên ngoài không được tự nới quyền hay hạn mức chi tiêu của chính nó.
@@ -19,14 +21,15 @@ ALLOWED = {"videos_per_week", "publish_hour", "report_hour", "languages", "niche
 
 
 @mcp.tool()
-def get_status(channel: int = 0) -> dict:
+def get_status(channel: int = 0, project: int = 0) -> dict:
     """Tình trạng kênh: mục tiêu, chiến dịch, việc cần làm, video đang chờ, số liệu và hạn mức hôm nay."""
-    ch = engine.must_channel(channel)
+    ch = engine.must_desk(channel, project)
     return {"tam_dung": config.get("paused"), "bo_nao": config.get("ai_provider"), "channel": engine.key(ch),
-            "cac_kenh": db.q("SELECT id,title,language,status,follows dang_ban_dich_cua FROM channels ORDER BY id"), "chien_dich": engine.campaign(ch), **engine.context(ch), **engine.facts(ch),
+            "cac_kenh": db.q("SELECT id,title,language,status,follows dang_ban_dich_cua FROM channels ORDER BY id"), "chien_dich": engine.campaign(ch), **engine.facts(ch), **engine.context(ch),
+            "cac_du_an": db.q("SELECT id,name ten,brief mo_ta,status,channel_id FROM projects WHERE status!='closed' ORDER BY id"),
             "video_dang_lam": [{**v, "thieu_ban_dich": missing(v["id"]) if v["status"] == "needs_translation" else []} for v in
-                               db.q("SELECT id,title,angle,format,status,error FROM videos WHERE status NOT IN('published','cancelled') AND demo=0 AND channel_id IS ? ORDER BY publish_at LIMIT 30", engine.key(ch))],
-            "kieu_hinh": ["title", "points", "stat", "bars", "quote"] + ["blender"] * config.get("use_blender") + ["ai_video"] * config.get("use_ai_video") + ["ai_image"] * config.get("use_ai_image") + ["model3d"] * bool(gen.provider())}
+                               db.q(f"SELECT id,title,angle,format,status,error,project_id FROM videos WHERE status NOT IN('published','cancelled') AND demo=0 AND {engine.mine(ch if project else engine.everything(ch))} ORDER BY publish_at LIMIT 30")],
+            "kieu_hinh": ["title", "points", "stat", "bars", "quote"] + ["blender"] * config.get("use_blender") + ["ai_video"] * config.get("use_ai_video") + ["ai_image"] * config.get("use_ai_image") + ["model3d"] * bool(gen.provider()) + ["asset"] * bool(project and engine.assets(project))}
 
 
 def missing(vid) -> list[str]:
@@ -36,25 +39,32 @@ def missing(vid) -> list[str]:
 
 
 @mcp.tool()
-def add_goal(text: str, metric: str = "", target: float | None = None, deadline: str = "", channel: int = 0) -> int:
+def add_goal(text: str, metric: str = "", target: float | None = None, deadline: str = "", channel: int = 0, project: int = 0) -> int:
     """Thêm mục tiêu. metric: 'subscribers', 'views', 'videos' hoặc để trống. deadline dạng YYYY-MM-DD."""
     if metric not in ("", "subscribers", "views", "videos") or not text.strip():
         raise ValueError("metric không hợp lệ hoặc thiếu nội dung")
-    return db.insert("goals", channel_id=engine.key(engine.must_channel(channel)), text=text[:500], metric=metric, target=target, deadline=deadline[:10])
+    d = engine.must_desk(channel, project)
+    return db.insert("goals", channel_id=engine.key(d), project_id=engine.pkey(d), text=text[:500], metric=metric, target=target, deadline=deadline[:10])
 
 
 @mcp.tool()
-def set_strategy(strategy: Strategy, channel: int = 0) -> int:
+def add_project(name: str, brief: str, audience: str = "", links: str = "", goal: str = "", channel: int = 0) -> int:
+    """Tạo dự án cho một sản phẩm. brief: sản phẩm là gì, có gì hay. links: mỗi dòng một đường dẫn. Ảnh và clip do chủ kênh tải lên ở trang Dự án."""
+    return projects.create(name, brief, audience, links, channel, goal)
+
+
+@mcp.tool()
+def set_strategy(strategy: Strategy, channel: int = 0, project: int = 0) -> int:
     """Đặt chiến lược và mở chiến dịch mới. Chiến dịch cũ được lưu trữ, video chưa viết kịch bản bị hủy."""
-    return engine.set_strategy(strategy, False, engine.must_channel(channel))
+    return engine.set_strategy(strategy, False, engine.must_desk(channel, project))
 
 
 @mcp.tool()
-def add_video(title: str, angle: str, format: str = "long", channel: int = 0) -> int:
+def add_video(title: str, angle: str, format: str = "long", channel: int = 0, project: int = 0) -> int:
     """Thêm một ý tưởng video vào lịch. format: 'long' (16:9) hoặc 'short' (9:16)."""
     if format not in ("long", "short") or not title.strip():
         raise ValueError("format phải là long hoặc short, và cần có tiêu đề")
-    vid = engine.add_video(title, angle, format, False, engine.must_channel(channel))
+    vid = engine.add_video(title, angle, format, False, engine.must_desk(channel, project))
     engine.kick()
     return vid
 
@@ -73,10 +83,10 @@ def get_video(video_id: int) -> dict:
 @mcp.tool()
 def submit_script(video_id: int, script: Script) -> str:
     """Nộp kịch bản cho video đang ở trạng thái planned, needs_script hoặc held. Việc dựng hình bắt đầu ngay."""
-    v = db.one("SELECT status,script FROM videos WHERE id=?", video_id)
+    v = db.one("SELECT status,script,project_id FROM videos WHERE id=?", video_id)
     if not v or v["status"] not in ("planned", "needs_script", "held"):
         raise ValueError("Video không ở trạng thái nhận kịch bản")
-    engine.replace_script(video_id, engine.normalize(script.model_dump()), None, v["script"])
+    engine.replace_script(video_id, engine.normalize(script.model_dump(), v["project_id"]), None, v["script"])
     engine.kick()
     return "Đã nhận kịch bản, bắt đầu dựng"
 
@@ -102,7 +112,7 @@ def cancel_video(video_id: int) -> str:
 
 
 @mcp.tool()
-def update_setting(key: str, value: str, channel: int = 0) -> str:
+def update_setting(key: str, value: str, channel: int = 0, project: int = 0) -> str:
     """Đổi cài đặt vận hành. value là JSON. Chỉ nhận: videos_per_week, publish_hour, report_hour, languages, niche, forbidden, ai_clips_per_video."""
     if key not in ALLOWED:
         raise ValueError("Cài đặt này chỉ đổi được trên trang quản lý")
@@ -112,7 +122,7 @@ def update_setting(key: str, value: str, channel: int = 0) -> str:
         v = value
     v = config.validate(key, v)
     if key in config.CHANNEL_KEYS:
-        engine.put_cfg(engine.must_channel(channel), key, v)
+        engine.put_cfg(engine.must_desk(channel, project), key, v)
     else:
         config.put(key, v)
     return "Đã lưu"

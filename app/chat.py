@@ -7,36 +7,37 @@ from typing import Literal
 
 from pydantic import Field
 
-from . import ai, config, db, engine, mcp_server
+from . import ai, config, db, engine, mcp_server, project
 from .schemas import M
 
 ROUNDS = 4
 SETTINGS = mcp_server.ALLOWED | {"require_approval", "privacy"}  # khóa API và hạn mức chi tiêu không đổi được qua chat
 
 HELP = {
-    "video_add": "thêm video vào lịch: title, text = góc nhìn, format long/short, value = giờ đăng nếu chủ kênh nêu",
+    "project_add": "tạo dự án cho một sản phẩm: title = tên, text = mô tả đúng như chủ kênh nói, value = các liên kết, key = mục tiêu nếu có",
+    "video_add": "thêm video vào lịch: id = số dự án hoặc 0, title, text = góc nhìn, format long/short, value = giờ đăng nếu chủ kênh nêu",
     "video_read": "đọc kịch bản và chi tiết: id",
     "video_rewrite": "sửa kịch bản: id, text = yêu cầu sửa, ghi đủ ý của chủ kênh",
     "video_title": "đổi tiêu đề: id, title",
     "video_time": "đổi giờ đăng: id, value = YYYY-MM-DDTHH:MM theo giờ địa phương",
     "video_approve": "duyệt video để đăng theo giờ đã đặt: id",
     "video_cancel": "hủy video: id",
-    "goal_add": "thêm mục tiêu: text, key = subscribers/views/videos hoặc rỗng, value = con số cần đạt hoặc rỗng",
+    "goal_add": "thêm mục tiêu: id = số dự án hoặc 0, text, key = subscribers/views/videos hoặc rỗng, value = con số cần đạt hoặc rỗng",
     "goal_close": "kết thúc mục tiêu: id",
-    "setting": f"đổi cài đặt: key thuộc {', '.join(sorted(SETTINGS))}; value là JSON",
-    "strategy": "lập lại chiến lược, các video chưa viết kịch bản bị hủy",
+    "setting": f"đổi cài đặt: id = số dự án hoặc 0 (niche, forbidden, videos_per_week, publish_hour đặt riêng được cho dự án), key thuộc {', '.join(sorted(SETTINGS))}; value là JSON",
+    "strategy": "lập lại chiến lược: id = số dự án hoặc 0, các video chưa viết kịch bản bị hủy",
     "report": "viết báo cáo ngay", "stats": "lấy số liệu mới ngay",
     "pause": "tạm dừng mọi việc", "start": "chạy tiếp",
 }
-NAMES = {"video_add": "Thêm video", "video_read": "Đọc video", "video_rewrite": "Sửa kịch bản", "video_title": "Đổi tiêu đề", "video_time": "Đổi giờ đăng",
+NAMES = {"project_add": "Tạo dự án", "video_add": "Thêm video", "video_read": "Đọc video", "video_rewrite": "Sửa kịch bản", "video_title": "Đổi tiêu đề", "video_time": "Đổi giờ đăng",
          "video_approve": "Duyệt đăng video", "video_cancel": "Hủy video", "goal_add": "Thêm mục tiêu", "goal_close": "Kết thúc mục tiêu", "setting": "Đổi cài đặt",
          "strategy": "Lập lại chiến lược", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
 
 
 class Action(M):
-    do: Literal["video_add", "video_read", "video_rewrite", "video_title", "video_time", "video_approve", "video_cancel", "goal_add", "goal_close", "setting",
+    do: Literal["project_add", "video_add", "video_read", "video_rewrite", "video_title", "video_time", "video_approve", "video_cancel", "goal_add", "goal_close", "setting",
                 "strategy", "report", "stats", "pause", "start"]
-    id: int = Field(description="Số của video hoặc mục tiêu; 0 nếu không dùng")
+    id: int = Field(description="Số của video, mục tiêu hoặc dự án; 0 nếu không dùng")
     title: str = Field(description="'' nếu không dùng")
     text: str = Field(description="'' nếu không dùng")
     key: str = Field(description="'' nếu không dùng")
@@ -85,9 +86,11 @@ def perform(a: dict, ch) -> str:
     do, n, cid = a["do"], a["id"], engine.key(ch) or 0
     if do.startswith("video_") and do != "video_add":
         v = _mine("videos", n, ch)
+    if do == "project_add":
+        return f"Đã tạo dự án #{project.create(a['title'], a['text'], '', a['value'], cid, a['key'])}. Thêm logo, ảnh và clip ở trang Dự án"
     if do == "video_add":
         when = a["value"] and engine.local_time(a["value"])  # giờ sai thì báo trước khi thêm
-        vid = mcp_server.add_video(a["title"] or a["text"][:100], a["text"], a["format"] or "long", cid)
+        vid = mcp_server.add_video(a["title"] or a["text"][:100], a["text"], a["format"] or "long", cid, n)
         if when:
             db.update("videos", vid, publish_at=when)
         at = datetime.fromtimestamp(db.one("SELECT publish_at t FROM videos WHERE id=?", vid)["t"], config.tz())
@@ -117,7 +120,7 @@ def perform(a: dict, ch) -> str:
         target = a["value"].replace(".", "").replace(",", "").strip()
         if target and not target.isdigit():
             raise ValueError("Con số cần đạt chưa đúng")
-        return f"Đã thêm mục tiêu #{mcp_server.add_goal(a['text'] or a['title'], a['key'], float(target) if target else None, '', cid)}"
+        return f"Đã thêm mục tiêu #{mcp_server.add_goal(a['text'] or a['title'], a['key'], float(target) if target else None, '', cid, n)}"
     if do == "goal_close":
         _mine("goals", n, ch)
         db.update("goals", n, status="closed")
@@ -127,12 +130,12 @@ def perform(a: dict, ch) -> str:
             raise ValueError("Cài đặt này chỉ đổi được trên trang quản lý")
         v = db.loads(a["value"], a["value"])
         v = config.validate(a["key"], a["value"] if isinstance(config.DEFAULTS[a["key"]], str) and not isinstance(v, str) else v)
-        engine.put_cfg(ch, a["key"], v) if a["key"] in config.CHANNEL_KEYS else config.put(a["key"], v)
+        engine.put_cfg(engine.must_desk(cid, n), a["key"], v) if a["key"] in config.CHANNEL_KEYS else config.put(a["key"], v)
         return f"Đã đặt {a['key']} = {json.dumps(v, ensure_ascii=False)}"
     if do in ("pause", "start"):
         config.put("paused", do == "pause")
         return "Đã tạm dừng" if do == "pause" else "Đã chạy tiếp"
-    db.enqueue(do, None if do == "stats" else engine.key(ch))
+    db.enqueue(*(engine.strategy_job(engine.must_desk(cid, n)) if do == "strategy" else (do, None if do == "stats" else engine.key(ch))))
     return f"Đã xếp việc: {NAMES[do].lower()}" + (". Hệ thống đang tạm dừng nên việc sẽ chờ" if config.get("paused") else "")
 
 
@@ -149,9 +152,9 @@ def _safe(a: dict, ch) -> dict:
 def _context(ch) -> dict:
     cid = engine.key(ch) or 0
     return {"bay_gio": f"{datetime.now(config.tz()):%Y-%m-%d %H:%M}, ngày thứ {datetime.now(config.tz()).isoweekday()} trong tuần (1 là thứ Hai)", **mcp_server.get_status(cid),
-            "muc_tieu": [{k: g[k] for k in ("id", "text", "metric", "target", "current", "deadline")} for g in engine.goals(ch)],
+            "muc_tieu": [{k: g[k] for k in ("id", "text", "metric", "target", "current", "deadline", "project_id")} for g in engine.goals(engine.everything(ch))],
             "lich": [{**v, "publish_at": v["publish_at"] and datetime.fromtimestamp(v["publish_at"], config.tz()).strftime("%Y-%m-%d %H:%M")} for v in
-                     db.q("SELECT id,title,status,approved,publish_at FROM videos WHERE status!='cancelled' AND channel_id IS ? ORDER BY id DESC LIMIT 40", engine.key(ch))],
+                     db.q("SELECT id,title,status,approved,publish_at,project_id FROM videos WHERE status!='cancelled' AND channel_id IS ? ORDER BY id DESC LIMIT 40", engine.key(ch))],
             "cai_dat": {k: engine.cfg(ch, k) for k in sorted(SETTINGS)}}
 
 

@@ -169,7 +169,7 @@ def test_mcp_runs_a_channel(world, brain):
             r = c.post("/mcp", headers=h, json={"jsonrpc": "2.0", "id": n[0], "method": method, "params": p}); assert r.status_code == 200, r.text
             return r.json()["result"]
         rpc("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "t", "version": "1"})
-        assert len(rpc("tools/list")["tools"]) == 11
+        assert len(rpc("tools/list")["tools"]) == 12
         def tool(name, **a): return rpc("tools/call", name=name, arguments=a)
         assert not tool("set_strategy", strategy=small(schemas.Strategy)).get("isError")
         vid = int(tool("add_video", title="T", angle="A", format="short")["content"][0]["text"])
