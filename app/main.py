@@ -118,7 +118,7 @@ def state(channel: int = 0):
     for v in vids:
         v["outputs"] = [o for o in outs if o["video_id"] == v["id"]]
     goals = engine.goals(ch)
-    return {"paused": config.get("paused"), "setup": tools.setup(bool(goals)), "results": engine.performance(ch, 30), "todo": engine.todo(), "channel": k, "goals": goals, "campaign": engine.campaign(ch), "videos": vids,
+    return {"paused": config.get("paused"), "setup": tools.setup(bool(goals)), "results": engine.performance(ch, 30), "todo": engine.todos(), "channel": k, "goals": goals, "campaign": engine.campaign(ch), "videos": vids,
             "chrome": studio.status, "found": [{k: f[k] for k in ("yt_id", "title", "label")} for f in studio.found()], "channels": db.q("SELECT id,title,yt_id,language,follows,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id"),
             "stats": db.q(f"SELECT day,SUM(views) views,SUM(subscribers) subscribers,SUM(watch_hours) watch_hours,{engine.CTR} ctr FROM stats WHERE scope='channel' AND ref IN({engine.GROUP}) GROUP BY day ORDER BY day", k, k),
             "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),

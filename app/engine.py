@@ -422,25 +422,36 @@ def job_stats(_):
 
 def todo() -> list[str]:
     """What only the owner can do."""
+    return [x["text"] for x in todos()]
+
+
+def todos() -> list[dict]:
+    """The same list with the dashboard page where each item is done."""
     t = []
+
+    def add(text, go):
+        t.append({"text": text, "go": go})
+
     if config.get("ai_provider") == "none":
-        t.append("Chọn bộ não AI trong mục Kết nối")
-    t += [f"Đặt ít nhất một mục tiêu{at(ch)}" for ch in owners() if not db.one("SELECT 1 FROM goals WHERE status='active' AND channel_id IS ?", key(ch))]
+        add("Chọn bộ não AI", "caidat-nao")
+    for x in [f"Đặt ít nhất một mục tiêu{at(ch)}" for ch in owners() if not db.one("SELECT 1 FROM goals WHERE status='active' AND channel_id IS ?", key(ch))]:
+        add(x, "kehoach")
     if not config.get("elevenlabs_key") and config.get("ai_provider") != "demo":
-        t.append("Nhập ElevenLabs API key để có giọng đọc")
+        add("Nhập ElevenLabs API key để có giọng đọc", "caidat-giong")
     if not db.one("SELECT 1 FROM channels") and config.get("ai_provider") != "demo":
-        t.append("Kết nối kênh YouTube")
-    t += [f"Đăng nhập Google lại cho kênh {c['title']}" for c in db.q("SELECT title FROM channels WHERE status='need_login'")]
+        add("Kết nối kênh YouTube", "caidat-kenh")
+    for x in [f"Đăng nhập Google lại cho kênh {c['title']}" for c in db.q("SELECT title FROM channels WHERE status='need_login'")]:
+        add(x, "caidat-kenh")
     n = db.one("SELECT COUNT(*) n FROM videos WHERE status='held'")["n"]
     if n:
-        t.append(f"Xem {n} video đang bị giữ lại")
+        add(f"Xem {n} video đang bị giữ lại", "video")
     if config.get("require_approval"):
         n = db.one("SELECT COUNT(*) n FROM videos WHERE status='ready' AND approved=0")["n"]
         if n:
-            t.append(f"Duyệt {n} video chờ đăng")
+            add(f"Duyệt {n} video chờ đăng", "video")
     n = db.one("SELECT COUNT(DISTINCT o.video_id) n FROM outputs o JOIN videos v ON v.id=o.video_id WHERE o.kind='dub' AND o.audio_path IS NOT NULL AND v.status='published' AND o.status='ready'")["n"]
     if n:
-        t.append(f"Thêm file lồng tiếng cho {n} video trong YouTube Studio (YouTool chưa tự làm được bước này)")
+        add(f"Thêm file lồng tiếng cho {n} video trong YouTube Studio (YouTool chưa tự làm được bước này)", "video-")
     return t
 
 

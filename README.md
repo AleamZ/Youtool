@@ -41,7 +41,15 @@ Sáu bước, mỗi bước tự đánh dấu khi xong: chuẩn bị máy, bộ 
 
 ## Xem và sửa video trước khi đăng
 
-Ở trang **Video**, bấm **Xem và sửa**: xem video, sửa tiêu đề, mô tả, thẻ, giờ đăng, chọn một trong ba ảnh bìa, sửa chữ và lời đọc từng cảnh. Chỉ cảnh đã sửa được đọc và dựng lại. Sửa kịch bản thì video cần duyệt lại nếu bạn chọn duyệt tay, và các bản dịch được làm lại nếu sửa bản gốc.
+Ở trang **Video**, bấm vào tên video: xem video, sửa tiêu đề, mô tả, thẻ, giờ đăng, chọn một trong ba ảnh bìa, sửa chữ và lời đọc từng cảnh. Chỉ cảnh đã sửa được đọc và dựng lại. Sửa kịch bản thì video cần duyệt lại nếu bạn chọn duyệt tay, và các bản dịch được làm lại nếu sửa bản gốc.
+
+## Các trang
+
+- **Tổng quan**: việc cần bạn, video kế tiếp, chọn **Chờ tôi duyệt** hay **AI tự đăng**, số liệu và mục tiêu.
+- **Video**: video cần xem, sắp đăng và đã đăng. Yêu cầu thêm một video ở đây.
+- **Kế hoạch**: mục tiêu, chủ đề, lịch đăng, ngôn ngữ và chiến lược của AI.
+- **Kết quả**: biểu đồ, số liệu từng video và báo cáo hằng ngày.
+- **Cài đặt**: kênh, bộ não AI, giọng đọc, chế độ đăng, dựng hình, hạn mức, nhật ký, MCP và mật khẩu.
 
 ## Chat để ra lệnh
 
@@ -49,7 +57,7 @@ Nút **Chat với AI** có ở mọi trang. Nhắn bằng lời thường để 
 
 ## Thử trước, không cần key
 
-Mục **Kết nối**, chọn bộ não **Chạy thử, không cần key**. Thêm một mục tiêu rồi bấm **Bắt đầu tự vận hành**. Phần mềm dựng một Shorts mẫu với tiếng thử và không đăng lên YouTube.
+**Cài đặt › Bộ não AI**, chọn bộ não **Chạy thử, không cần key**. Thêm một mục tiêu rồi bấm **Bắt đầu chạy**. Phần mềm dựng một Shorts mẫu với tiếng thử và không đăng lên YouTube.
 
 ## Kết nối thật
 
@@ -57,7 +65,7 @@ Mục **Kết nối**, chọn bộ não **Chạy thử, không cần key**. Thê
 
 **Cách chính: profile Chrome đã đăng nhập sẵn, không qua API.** Máy chạy YouTool cần có Google Chrome và màn hình.
 
-1. Ở trang **Kết nối**, bấm **Mở Chrome để đăng nhập**. Một cửa sổ Chrome riêng mở ra trên máy đang chạy YouTool.
+1. Ở **Cài đặt › Kênh YouTube**, bấm **Mở Chrome để đăng nhập**. Một cửa sổ Chrome riêng mở ra trên máy đang chạy YouTool.
 2. Đăng nhập Google như bình thường, vào tới trang YouTube Studio của kênh, rồi đóng cửa sổ. Gmail có một kênh thì YouTool tự nhận, có nhiều kênh thì bạn bấm **Giao cho AI** ở kênh muốn dùng.
 3. Bấm **Đăng thử 1 video riêng tư** để kiểm tra trước khi giao cho AI (cần ffmpeg).
 
@@ -75,7 +83,7 @@ Mục **Kết nối**, chọn bộ não **Chạy thử, không cần key**. Thê
 
 **Cách khác: API chính thức.**
 
-**Người dùng** chỉ cần bấm **Đăng nhập bằng Google** ở trang **Kết nối**, chọn tài khoản và đồng ý đủ các quyền. Tài khoản phải có sẵn kênh, vì API của Google không tạo được kênh mới.
+**Người dùng** chỉ cần bấm **Đăng nhập bằng Google** ở **Cài đặt › Kênh YouTube**, chọn tài khoản và đồng ý đủ các quyền. Tài khoản phải có sẵn kênh, vì API của Google không tạo được kênh mới.
 
 **Người cài YouTool** làm bước này một lần để nút đó hoạt động:
 
@@ -83,7 +91,7 @@ Mục **Kết nối**, chọn bộ não **Chạy thử, không cần key**. Thê
 2. Trong **Google Auth Platform**, chọn đối tượng **External**, điền tên ứng dụng và email.
 3. Chuyển trạng thái sang **In production**. Nếu để **Testing**, quyền đăng nhập hết hạn sau 7 ngày và kênh sẽ dừng.
 4. Trong **Clients**, tạo client loại **Desktop app** và tải file JSON. Nếu chạy sau tên miền HTTPS thì chọn loại **Web application** và thêm đường dẫn `https://TÊN-MIỀN/oauth/callback`.
-5. Ở trang **Kết nối**, mở **Thiết lập ứng dụng Google** và chọn file đó. File này không được đưa lên GitHub.
+5. Ở **Cài đặt › Kênh YouTube**, mở **Thiết lập ứng dụng Google** và chọn file đó. File này không được đưa lên GitHub.
 
 Khi chưa được Google xác minh, người dùng sẽ thấy cảnh báo và phải bấm **Advanced** để đi tiếp, tối đa 100 người. Xác minh cần tên miền, trang chủ, chính sách quyền riêng tư và video minh họa: https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification
 
@@ -101,7 +109,7 @@ Muốn có ảnh bìa riêng và video dài hơn 15 phút, hãy xác minh số �
 | OpenAI API | API key | OpenAI hoặc mọi dịch vụ có giao diện kiểu OpenAI. Nhớ đổi tên model. Không tự tìm nguồn trên web |
 | MCP | Không cần | Claude Code, Codex, Cursor hoặc AI khác tự viết và điều khiển |
 
-Claude Agent và Codex được cài sẵn cùng `requirements.txt`. Dùng API key thì dán vào trang **Kết nối**. Dùng gói thì đăng nhập một lần trên máy chạy YouTool:
+Claude Agent và Codex được cài sẵn cùng `requirements.txt`. Dùng API key thì dán vào **Cài đặt › Bộ não AI**. Dùng gói thì đăng nhập một lần trên máy chạy YouTool:
 
 ```powershell
 .venv\Scripts\python -m app.login claude
@@ -138,7 +146,7 @@ Phần mềm tự vẽ cảnh chữ, biểu đồ, và cảnh 3D bằng Blender.
 
 ## Điều khiển bằng MCP
 
-Trang **Kết nối** có sẵn lệnh cho Claude Code. AI bên ngoài có thể xem số liệu, đặt mục tiêu, viết kịch bản, thêm và hủy video, tạm dừng, viết báo cáo. AI không thể xem khóa, tăng hạn mức chi tiêu hay tự bật lại khi bạn đã tạm dừng.
+**Cài đặt › Nâng cao** có sẵn lệnh cho Claude Code. AI bên ngoài có thể xem số liệu, đặt mục tiêu, viết kịch bản, thêm và hủy video, tạm dừng, viết báo cáo. AI không thể xem khóa, tăng hạn mức chi tiêu hay tự bật lại khi bạn đã tạm dừng.
 
 ## Cách phần mềm giữ an toàn cho kênh
 
