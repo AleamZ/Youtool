@@ -10,6 +10,7 @@ public class YouToolPuppet
     public enum C { x, y, z, yaw, pitch, roll, sp, sy, sr, hp, hy, hr, lid, amp, phase, lux, luy, luz, lfx, lfy, lfz, lw, rux, ruy, ruz, rfx, rfy, rfz, rw, Count }
 
     const int Joints = 48;
+    public Vector3 front = Vector3.forward;  // hướng mặt sau khi xoay đầu và lưng
     readonly Vector3[] rest, restN;
     public readonly Vector3[] v, n;
     readonly float[] tua, hair, arm;
@@ -19,7 +20,7 @@ public class YouToolPuppet
     readonly sbyte[] which;  // đỉnh thuộc tay nào: -1 không phải tay, 0 trái, 1 phải
     readonly Arm[] arms = new Arm[2];  // 0 trái (-x), 1 phải (+x)
 
-    class Arm { public Vector3 s, e, h; public float len; public bool on; public Quaternion up = Quaternion.identity, fore = Quaternion.identity; public Vector3 e1; }
+    class Arm { public Vector3 s, e, h; public float len; public bool on, busy; public Quaternion up = Quaternion.identity, fore = Quaternion.identity; public Vector3 e1; }
 
     public YouToolPuppet(Vector3[] rest, Vector3[] restN, float[] tua, float[] hair, float[] arm, string body, float waist, float neck, float neckX, float head)
     {
@@ -39,20 +40,37 @@ public class YouToolPuppet
         float right = 0;
         for (int i = 0; i < arm.Length && arm.Length == rest.Length; i++) right += arm[i] * (rest[i].x - neckX);
         for (int i = 0; i < which.Length; i++) which[i] = (sbyte)(arm.Length != rest.Length || Mathf.Abs(arm[i]) < .02f ? -1 : arm[i] > 0 == right >= 0 ? 1 : 0);
-        arms[0] = Find(0); arms[1] = Find(1);
+        // dài hơn hẳn hoặc nhiều đỉnh hơn hẳn tay kia là đang cầm đồ; khi đó đo bàn tay theo tay kia
+        float l = Reach(0), r = Reach(1); int nl = 0, nr = 0;
+        foreach (sbyte s in which) { if (s == 0) nl++; else if (s == 1) nr++; }
+        bool both = nl >= 30 && nr >= 30, hl = both && (l > r * 1.25f || nl > nr * 1.5f), hr = both && !hl && (r > l * 1.25f || nr > nl * 1.5f);
+        arms[0] = Find(0, Mathf.Min(hl ? Mathf.Min(l, r) : l, .34f), hl); arms[1] = Find(1, Mathf.Min(hr ? Mathf.Min(l, r) : r, .34f), hr);
+    }
+
+    Vector3 Root { get { return new Vector3(neckX, neck - .03f, axis.z); } }
+
+    Vector3 Shoulder(int side)
+    {
+        float near = float.MaxValue;
+        for (int i = 0; i < which.Length; i++) if (which[i] == side) near = Mathf.Min(near, (rest[i] - Root).magnitude);
+        return Mean(side, p => (p - Root).magnitude < near + .04f);
+    }
+
+    float Reach(int side)
+    {
+        Vector3 s = Shoulder(side); float far = 0;
+        for (int i = 0; i < which.Length; i++) if (which[i] == side) far = Mathf.Max(far, (rest[i] - s).magnitude);
+        return far;
     }
 
     // Vai, khuỷu, bàn tay đo ngay trên lưới, từ các đỉnh được đánh dấu là tay
-    Arm Find(int side)
+    Arm Find(int side, float far, bool busy)
     {
-        var a = new Arm();
-        var from = new Vector3(neckX, neck - .03f, axis.z);
-        float near = float.MaxValue, far = 0; int count = 0;
-        for (int i = 0; i < which.Length; i++) if (which[i] == side) { near = Mathf.Min(near, (rest[i] - from).magnitude); count++; }
+        var a = new Arm { busy = busy }; int count = 0;
+        for (int i = 0; i < which.Length; i++) if (which[i] == side) count++;
         if (count < 30) return a;
-        a.s = Mean(side, p => (p - from).magnitude < near + .04f);
-        for (int i = 0; i < arm.Length; i++) if (which[i] == side) far = Mathf.Max(far, (rest[i] - a.s).magnitude);
-        a.h = Mean(side, p => (p - a.s).magnitude > far * .88f);
+        a.s = Shoulder(side);
+        a.h = Mean(side, p => { float d = (p - a.s).magnitude / far; return d > .88f && d < 1.02f; });
         a.e = Mean(side, p => { float d = (p - a.s).magnitude / far; return d > .42f && d < .58f; });
         a.len = far;
         a.on = far > .08f && (a.e - a.s).magnitude > .02f && (a.h - a.e).magnitude > .02f;
@@ -70,19 +88,24 @@ public class YouToolPuppet
 
     static float Step(float a, float b, float x) { x = Mathf.Clamp01((x - a) / (b - a)); return x * x * (3 - 2 * x); }
 
-    void Pose(Arm a, int side, float[] f, int at, C first)
+    void Pose(int which, float[] f, int at)
     {
+        Arm a = arms[which], other = arms[1 - which];
         if (!a.on) return;
-        int k = at + (int)first;
-        float w = f[k + 6], sway = Mathf.Sin(f[at + (int)C.phase] * .6f + side) * 5;
-        var up = new Vector3(f[k] * side, f[k + 1], f[k + 2]);
-        var fore = new Vector3(f[k + 3] * side, f[k + 4], f[k + 5]);
+        int side = which == 0 ? -1 : 1, k = at + (int)(which == 0 ? C.lux : C.rux), k2 = at + (int)(which == 0 ? C.rux : C.lux);
+        // cử chỉ một tay thì dùng tay trống; tay cầm đồ chỉ nhúc nhích để món đồ không quăng ngang mặt
+        bool one = other.on && a.busy != other.busy && (f[k + 6] > 0) != (f[k2 + 6] > 0);
+        if (one) { if (a.busy) k = -1; else if (f[k + 6] <= 0) k = k2; }
+        float w = k < 0 ? 0 : f[k + 6] * (a.busy ? .25f : 1), sway = Mathf.Sin(f[at + (int)C.phase] * .6f + side) * 5;
         Quaternion idle = Quaternion.Euler(sway, 0, 0);
         a.up = a.fore = idle;
         if (w > .001f)
         {
-            Quaternion u = Quaternion.RotateTowards(Quaternion.identity, Quaternion.FromToRotation(a.e - a.s, up), 62);
-            Quaternion q = Quaternion.RotateTowards(u, Quaternion.FromToRotation(a.h - a.e, fore), 92);
+            var up = new Vector3(f[k] * side, f[k + 1], f[k + 2]);
+            var fore = new Vector3(f[k + 3] * side, f[k + 4], f[k + 5]);
+            float most = a.busy ? .5f : 1;
+            Quaternion u = Quaternion.RotateTowards(Quaternion.identity, Quaternion.FromToRotation(a.e - a.s, up), 62 * most);
+            Quaternion q = Quaternion.RotateTowards(u, Quaternion.FromToRotation(a.h - a.e, fore), 92 * most);
             a.up = Quaternion.Slerp(idle, u, w);
             a.fore = Quaternion.Slerp(idle, q, w);
         }
@@ -94,9 +117,10 @@ public class YouToolPuppet
         int at = frame * (int)C.Count;
         Func<C, float> g = c => f[at + (int)c];
         float amp = g(C.amp), ph = g(C.phase);
-        Pose(arms[0], -1, f, at, C.lux); Pose(arms[1], 1, f, at, C.rux);
+        Pose(0, f, at); Pose(1, f, at);
         Quaternion spine = Quaternion.Euler(g(C.sp), g(C.sy), g(C.sr)), headQ = Quaternion.Euler(g(C.hp), g(C.hy), g(C.hr));
         var neckP = new Vector3(neckX, neck, axis.z);
+        front = spine * (headQ * Vector3.forward);
 
         // đuôi cá: chuỗi khúc từ eo xuống, nên đuôi uốn mà không dài ra
         var jp = new Vector3[Joints + 1]; var jq = new Quaternion[Joints + 1];

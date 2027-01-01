@@ -13,7 +13,7 @@ float Web (float2 p, float t)
 float3 Caustic (float3 w)
 {
     if (_YTSea.y <= 0) return 0;
-    float a = Web(w.xz * .9 + w.y * .3, _YTSea.x) * .6 + Web(w.xz * 1.7 + 7 - w.y * .2, _YTSea.x * 1.3) * .4;
-    return float3(.8, 1, .95) * a * _YTSea.y;
+    float a = Web(w.xz * 1.5 + w.y * .3, _YTSea.x) * .55 + Web(w.xz * 2.7 + 7 - w.y * .2, _YTSea.x * 1.3) * .45;
+    return float3(1, .97, .88) * a * _YTSea.y;
 }
 #endif

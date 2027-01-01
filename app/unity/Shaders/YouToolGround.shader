@@ -36,9 +36,9 @@ Shader "YouTool/Ground"
                 float far = saturate(1 - length(_WorldSpaceCameraPos - i.w) / 40);  // gợn nhỏ ở xa chỉ gây nhấp nháy
                 float ripple = sin(p.y * 7 + sin(p.x * 1.1) * 1.6 + sin(p.x * .37 + p.y * .6) * 2) * .5 + .5;
                 float patches = sin(p.x * .31 + sin(p.y * .23) * 2) * sin(p.y * .27 + 1) * .5 + .5;
-                float3 c = lerp(_Dark.rgb, _Color.rgb, saturate(.55 + .3 * patches + .25 * (ripple - .5) * far));
+                float3 c = lerp(_Dark.rgb, _Color.rgb, saturate(.5 + .35 * patches + .5 * (ripple - .5) * far));
                 float lit = saturate(dot(normalize(i.n), normalize(_WorldSpaceLightPos0.xyz)) * 1.3) * lerp(.45, 1, SHADOW_ATTENUATION(i));
-                float3 col = c * (lerp(_Dark.rgb * .9, _LightColor0.rgb, lit) + Caustic(i.w) * far * 1.4);
+                float3 col = c * (lerp(_Dark.rgb * .9, _LightColor0.rgb * .94, lit) + Caustic(i.w) * far);
                 UNITY_APPLY_FOG(i.fogCoord, col);
                 return fixed4(col, 1);
             }

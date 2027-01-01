@@ -503,12 +503,38 @@ def sides(x) -> tuple[list[Image.Image], list[float]]:
             p.unlink(missing_ok=True)
 
 
+def _glb_path(x, rig) -> Path:
+    return db.DATA / "models" / f"game-{x['id']}-{int(x['mtime'])}-{x['size']}-{x['turn']}{'-r' if rig else ''}.glb"
+
+
+def glbs(pid, want) -> None:
+    """Convert every model a film needs in one Blender start. What fails here is tried again, with its reason, by `glb`."""
+    jobs = []
+    for xid, rig in dict.fromkeys(want):
+        x = db.one("SELECT * FROM files WHERE id=? AND project_id=? AND kind='model'", xid, pid)
+        if x and not (out := _glb_path(x, rig)).exists():
+            f, tmp = db.one("SELECT * FROM folders WHERE id=?", x["folder_id"]), out.with_suffix(".part.glb")
+            tmp.unlink(missing_ok=True)
+            try:
+                jobs.append((_spec(x, f, tmp) | {"turn": x["turn"], "rig": rig}, tmp, out))
+            except (ValueError, OSError):
+                pass
+    if len(jobs) < 2 or not shutil.which("blender"):
+        return
+    (db.DATA / "models").mkdir(parents=True, exist_ok=True)
+    _blender({"do": "glb", "models": [j for j, _, _ in jobs]}, 900)
+    for _, tmp, out in jobs:
+        Path(str(tmp) + ".err").unlink(missing_ok=True)
+        if tmp.exists():
+            tmp.replace(out)
+
+
 def glb(pid, xid, rig=False) -> Path:
     """A model of the game, ready for a 3D scene. Kept until the source changes. `rig` keeps the marks that say which part is tail, hair or arm."""
     x = db.one("SELECT * FROM files WHERE id=? AND project_id=? AND kind='model'", xid, pid)
     if not x:
         raise ValueError(f"Dự án không có mô hình m{xid}")
-    out = db.DATA / "models" / f"game-{x['id']}-{int(x['mtime'])}-{x['size']}-{x['turn']}{'-r' if rig else ''}.glb"
+    out = _glb_path(x, rig)
     if not out.exists():
         if not shutil.which("blender"):
             raise ValueError("Cần Blender để đưa mô hình của game vào video")

@@ -93,7 +93,7 @@ def test_choreography():
                 r = acting.perform(a, rigs, 4, tall); f = r["cast"][0]
                 assert len(f) == r["frames"] * N and len(r["camera"]) == r["frames"] * 7 and all(x == x and abs(x) < 1000 for x in f + r["camera"])
                 xs = f[i["x"]::N]; assert xs[0] < -4 and abs(xs[-1]) < 2 and max(abs(b - c) for b, c in zip(xs, xs[1:])) < .9
-                assert all(0 <= x <= 1 for x in f[i["lid"]::N] + f[i["rw"]::N] + f[i["lw"]::N]) and max(map(abs, f[i["hy"]::N])) < 90
+                assert all(0 <= x <= 1 for x in f[i["rw"]::N] + f[i["lw"]::N]) and all(-1 <= x <= 1 for x in f[i["lid"]::N]) and max(map(abs, f[i["hy"]::N])) < 90
     r = acting.perform(act(actions=["wave"]), rigs, 4, True); assert max(r["cast"][0][i["rw"]::N]) > .95 and max(r["cast"][0][i["lw"]::N]) == 0
     assert acting.perform(act(), rigs, 4, True) == acting.perform(act(), rigs, 4, True)  # cùng dữ liệu thì cùng hình, để dùng lại clip
     cs = Path(unity.HERE / "Editor/YouToolPuppet.cs").read_text(encoding="utf-8")

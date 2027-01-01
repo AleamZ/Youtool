@@ -250,23 +250,21 @@ def act_shots(script, clips, size, pid, work: Path) -> dict:
                 meshes[n, rig] = ""  # thiếu một món trang trí thì vẫn quay
                 db.log(f"Bỏ một món trong bối cảnh: {e}", "warn")
         return meshes[n, rig]
-    for i, sc in enumerate(script["scenes"]):
-        if sc["visual"] != "act" or (work / f"s{i:02}.mkv").exists():
-            continue
-        act = sc["act"]
-        for a in act["cast"]:
-            if a["model"] not in rigs:
-                try:
-                    rigs[a["model"]] = acting.rig(pid or 0, a["model"])
-                except ValueError as e:
-                    raise RenderError(str(e)) from None
+    todo = [(i, sc["act"]) for i, sc in enumerate(script["scenes"]) if sc["visual"] == "act" and not (work / f"s{i:02}.mkv").exists()]
+    for n in dict.fromkeys(a["model"] for _, act in todo for a in act["cast"]):
+        try:
+            rigs[n] = acting.rig(pid or 0, n)
+        except ValueError as e:
+            raise RenderError(str(e)) from None
+    local.glbs(pid or 0, [(n, True) for n in rigs] + [(n, False) for _, act in todo for n in [x["model"] for x in act["place"]["pieces"]] + act["place"]["scatter"]])
+    for i, act in todo:
         p = acting.perform(act, rigs, voice.duration(clips[i][0]) + .35 + act["pause"], tall)
         actors = []
         for a, f in zip(act["cast"], p["cast"]):
             g = rigs[a["model"]]
             actors.append({"mesh": mesh(a["model"], True), "height": a["height"] if g["body"] not in ("fish", "whale", "ray") else a["height"] * g["size"][1] / max(g["size"]),
                            **{k: g[k] for k in ("body", "waist", "neck", "neckX", "head", "eyes")}, "f": f})
-        out[i] = {"v": 1, "kind": "act", "width": size[0], "height": size[1], "fps": acting.FILM, "frames": p["frames"], "seed": act["n"] + 1, "dark": "", "mid": "", "accent": "",
+        out[i] = {"v": unity.stamp(), "kind": "act", "width": size[0], "height": size[1], "fps": acting.FILM, "frames": p["frames"], "seed": act["n"] + 1, "dark": "", "mid": "", "accent": "",
                   "look": acting.look(act["place"], tall), "props": [{**{k: v for k, v in x.items() if k != "model"}, "mesh": m} for x in acting.props(act["place"], tall) if (m := mesh(x["model"], False))],
                   "actors": actors, "camera": p["camera"]}
     return out
@@ -292,7 +290,7 @@ def unity_clips(specs: list[dict]) -> None:
     unity.render([{**s, **acts(s), "folder": str(out.with_suffix("").resolve()), "mesh": _bin(s["model"]) if "model" in s else ""} for out, s in todo.items()], max(2400, sum(s["frames"] for s in todo.values())))
     for out, s in todo.items():
         tmp, work = out.with_suffix(".part.mp4"), out.with_suffix("")
-        ff("-framerate", s["fps"], "-i", work / "f_%04d.jpg", *(["-vf", "eq=contrast=1.06:saturation=1.1,vignette=PI/7"] if s["kind"] == "act" else []), "-c:v", "libx264", "-crf", 15, "-preset", "fast", "-pix_fmt", "yuv420p", tmp)
+        ff("-framerate", s["fps"], "-i", work / "f_%04d.jpg", *(["-vf", "eq=contrast=1.06:saturation=1.1,vignette=PI/11"] if s["kind"] == "act" else []), "-c:v", "libx264", "-crf", 15, "-preset", "fast", "-pix_fmt", "yuv420p", tmp)
         tmp.replace(out)
         shutil.rmtree(work, ignore_errors=True)
 

@@ -114,6 +114,7 @@ public static class YouToolStage
             p.mesh[i].normals = p.n[i];
             p.mesh[i].bounds = new Bounds(Vector3.up * .5f, Vector3.one * 4);
             p.mats[i].SetFloat("_Lid", g(YouToolPuppet.C.lid));
+            p.mats[i].SetVector("_Front", p.t.rotation * p.p.front);
         }
     }
 
@@ -152,12 +153,13 @@ public static class YouToolStage
                 mat.SetVector("_EyeB", new Vector4(a.eyes[4], a.eyes[5], a.eyes[6], a.eyes[7]));
                 mat.SetFloat("_EyeZ", m > 0 ? Mathf.Lerp(mid / m, front, .25f) : 0);
                 mat.SetColor("_Skin", tone);
+                mat.SetVector("_Face", new Vector4((a.eyes[0] + a.eyes[4]) / 2, a.eyes[1] - a.head * .2f, a.head * .95f, 0));
             }
         }
         return p;
     }
 
-    // Màu da: trung vị của vùng má ngay dưới hai mắt
+    // Màu da: lấy từ vùng má ngay dưới hai mắt
     static Color Skin(List<Vector3> v, List<Color> c, Actor a, float mid)
     {
         var found = new List<Color>();
@@ -169,7 +171,7 @@ public static class YouToolStage
             }
         if (found.Count == 0) return new Color(1, .82f, .74f);
         found.Sort((x, y) => x.grayscale.CompareTo(y.grayscale));
-        return found[found.Count / 2];
+        return found[found.Count * 3 / 4];  // hơi sáng hơn trung vị, vì má thường có phấn hồng
     }
 
     static void Fill(List<float> to, float[] a, int n) { for (int i = 0; i < n; i++) to.Add(a.Length == n ? a[i] : 0); }
@@ -243,7 +245,7 @@ public static class YouToolStage
             beam.a = k.rays * (.6f + .3f * b);
             add(0, 4, beam, () => new Vector4(r(-16, 16), 10, r(5, 24), 0), () => new Vector3(r(1.6f, 5), 24, 1));
         }
-        add(1, (int)(k.bubbles * 40), new Color(.7f, .95f, 1, .55f), () => new Vector4(r(-9, 9), r(0, 9), r(-2, 12), r(.35f, 1)), () => Vector3.one * r(.04f, .17f));
+        add(1, (int)(k.bubbles * 40), new Color(.7f, .95f, 1, .55f), () => new Vector4(r(-9, 9), r(0, 9), r(1.5f, 13), r(.35f, 1))  /* sau lưng nhân vật, không che mặt */, () => Vector3.one * r(.04f, .17f));
         add(2, (int)(k.bubbles * 110) + 20, new Color(1, 1, .95f, .35f), () => new Vector4(r(-10, 10), r(0, 8), r(-5, 12), -r(.03f, .12f)), () => Vector3.one * r(.02f, .06f));
     }
 
@@ -275,7 +277,7 @@ public static class YouToolStage
                 var tri = new int[r.ReadInt32()];
                 for (int i = 0; i < tri.Length; i++) tri[i] = r.ReadInt32();
                 var q = new Part { tua = YouToolRender.Floats(r), hair = YouToolRender.Floats(r), arm = YouToolRender.Floats(r) };
-                var color = new Color(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), 1).gamma;
+                var color = new Color(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle()).gamma;
                 byte[] tex = r.ReadBytes(r.ReadInt32());
                 q.v = YouToolRender.Vectors(p);
                 q.mesh = new Mesh { indexFormat = IndexFormat.UInt32, vertices = q.v, triangles = tri };
@@ -291,7 +293,7 @@ public static class YouToolStage
                 if (tex.Length > 0)
                 {
                     var t = new Texture2D(2, 2, TextureFormat.RGBA32, true);
-                    t.LoadImage(tex);
+                    if (!t.LoadImage(tex)) throw new Exception("Picture of " + Path.GetFileName(path) + " cannot be read");
                     t.anisoLevel = 8;
                     q.mat.mainTexture = t;
                     for (int i = 0; i < q.skin.Length; i++) q.skin[i] = t.GetPixelBilinear(at[i].x, at[i].y);

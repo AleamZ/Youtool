@@ -265,7 +265,7 @@ def _eyes(im, r, scale, files, path, x) -> list[float]:
 CHANNELS = "x y z yaw pitch roll sp sy sr hp hy hr lid amp phase lux luy luz lfx lfy lfz lw rux ruy ruz rfx rfy rfz rw".split()  # cùng thứ tự với YouToolPuppet.C
 SWIMS = ("mermaid", "jelly", "ray", "fish", "whale")
 LOOKS = {  # nước hoặc trời, đỉnh vòm, nắng, bóng, ánh nền trên và dưới, đất sáng và tối, độ nắng, vân nắng, tia nắng
-    ("underwater", "day"): ("#2fa8cc", "#9fe6f0", "#fff4d6", "#a899c7", "#a9e8f5", "#f5e1ce", "#ffeccb", "#cdbfd0", 1.12, .34, .15),
+    ("underwater", "day"): ("#2fa8cc", "#9fe6f0", "#fff4d6", "#b3a2d2", "#b9ecf7", "#f7e0d6", "#fbe0c6", "#d3b4bd", 1.1, .3, .26),
     ("underwater", "dusk"): ("#bc8aaa", "#ffd0b0", "#ffd1bd", "#a68fc4", "#ffd3dc", "#e5cfe0", "#ffdcc4", "#bfa3c6", 1.05, .2, .15),
     ("underwater", "night"): ("#4d5494", "#8b93dd", "#c6ccff", "#7f7fc4", "#a9b2f0", "#8f8cc4", "#b9b6de", "#7875ac", .9, .12, .07),
     ("outdoor", "day"): ("#bfe6fb", "#5fb2f0", "#fff4dc", "#a9a3d0", "#cfeaff", "#e8e4cf", "#a5d977", "#7fbd68", 1.12, 0, 0),
@@ -310,15 +310,16 @@ def props(place, tall) -> list[dict]:
     taken = []
     for p in place["pieces"]:
         x, z = SET[p["spot"]]
-        x, z = x * k, z + max(0, p["size"] - 8) * .45
+        x, z = x * k, z * (1.3 if tall else 1) + max(0, p["size"] - 8) * .45  # khung dọc hẹp: lùi nhà ra sau mới thấy trọn
         while any(math.hypot(x - a, z - b) < (p["size"] + s) * .42 for a, b, s in taken):  # hai món cùng chỗ thì lùi dần ra sau
             z, x = z + 2, x * 1.15 + (1 if x >= 0 else -1)
         taken.append((x, z, p["size"]))
         out.append({"model": p["model"], "x": x, "y": 0, "z": z, "yaw": math.degrees(math.atan2(-x * .8, -6 - z)), "size": p["size"]})
-    for i in range(54 if place["scatter"] else 0):
+    for i in range(64 if place["scatter"] else 0):
         for _ in range(20):
-            x, z, size = rnd.uniform(-20, 20), rnd.uniform(-4, 26), rnd.choice((.5, .8, 1.1, 1.6, 2.3))
-            if abs(x) > (3.4 if z > 3 else 4.6) * (.8 if tall else 1) + size / 2 or z > 9 + size:
+            near = i < 16  # vài món nhỏ ở hai bên phía trước cho nền cát đỡ trống
+            x, z, size = (rnd.uniform(-6, 6), rnd.uniform(-5, 3), rnd.choice((.3, .45, .6, .8))) if near else (rnd.uniform(-20, 20), rnd.uniform(1, 30), rnd.choice((.8, 1.1, 1.6, 2.3)))
+            if abs(x) > ((.9 if tall and z < -1 and size < .5 else 1.5 if tall else 3.5) if near else 3.4 * (.8 if tall else 1)) + size / 2 or z > 9 + size:
                 if all(math.hypot(x - a, z - b) > (size + s) * .42 for a, b, s in taken):
                     taken.append((x, z, size))
                     out.append({"model": place["scatter"][i % len(place["scatter"])], "x": x, "y": 0, "z": z, "yaw": rnd.uniform(0, 360), "size": size})
@@ -363,7 +364,7 @@ def _gesture(act, s, long, e, h, c):
     elif act == "cheer":
         c["y"] += e * .14 * h * abs(sin(4.6 * s)); c["hp"] -= e * 8; c["sr"] += e * 4 * sin(4.6 * s)
     elif act == "laugh":
-        c["hp"] += e * (-9 + 4 * sin(13 * s)); c["sp"] += e * (-4 + 3 * sin(13 * s)); c["y"] += e * .012 * h * sin(13 * s); c["lid"] = max(c["lid"], e * .8)
+        c["hp"] += e * (-9 + 4 * sin(13 * s)); c["sp"] += e * (-4 + 3 * sin(13 * s)); c["y"] += e * .012 * h * sin(13 * s); c["lid"] = -e if e > .02 else c["lid"]  # âm: mắt cười
     elif act == "surprised":
         pop = math.exp(-2.2 * s)
         c["y"] += e * .16 * h * sin(min(1, s / .5) * math.pi) * (s < .5); c["sp"] -= e * (4 + 8 * pop); c["hp"] -= e * (4 + 6 * pop); c["lid"] = 0
@@ -390,7 +391,7 @@ def _gesture(act, s, long, e, h, c):
 def perform(act, rigs, secs, tall) -> dict:
     """Frame-by-frame numbers for every actor and the camera. rigs: model number -> what `rig` returned."""
     frames, dt, sea = max(2, math.ceil(secs * FILM)), 1 / FILM, act["place"]["kind"] == "underwater"
-    k, rnd, cast = .56 if tall else 1, random.Random(act["n"] * 31 + len(act["cast"])), []
+    k, rnd, cast = .48 if tall else 1, random.Random(act["n"] * 31 + len(act["cast"])), []
     used = {"start": [], "end": []}
     for i, a in enumerate(act["cast"]):
         g, ends = rigs.get(a["model"]) or plain_rig(), {}
@@ -398,7 +399,7 @@ def perform(act, rigs, secs, tall) -> dict:
         for w in ("start", "end"):
             x, z = SPOTS[a[w]]
             x = x * (.72 if tall else 1) if a[w].startswith("off") else x * k * max(1, a["height"] / 1.8)
-            while any(math.hypot(x - u, z - v) < .55 * (a["height"] + b) * k ** .5 for u, v, b in used[w]):  # không đứng chồng lên nhau
+            while any(math.hypot(x - u, z - v) < .5 * (a["height"] + b) * k ** .5 for u, v, b in used[w]):  # không đứng chồng lên nhau
                 x, z = x + .45 * (1 if x >= 0 else -1), z + .35
             used[w].append((x, z, a["height"]))
             ends[w] = (x, (.22 * a["height"] + .1 if sea else 0) + (1.6 if a[w] == "above" else 1.2 if a[w].startswith("off") and sea else 0), z)
@@ -444,7 +445,7 @@ def _animate(c, by, cam, frames, dt, secs, sea, rnd):
         eye = cam[f][:3]
         face = math.degrees(math.atan2(eye[0] - x, eye[2] - z))
         to = friend["path"][f] if friend else None
-        rest = face + _clamp(_wrap(math.degrees(math.atan2(to[0] - x, to[2] - z)) - face), -62, 62) * .8 if to else face * 1.0
+        rest = face + _clamp(_wrap(math.degrees(math.atan2(to[0] - x, to[2] - z)) - face), -70, 70) * .35 if to else face  # nhìn nhau nhưng vẫn để khán giả thấy mặt
         go = math.degrees(math.atan2(v[0], v[2])) if fast > .05 else rest
         want = rest + _wrap(go - rest) * _ease(fast / 1.1)
         yaw = want if yaw is None else yaw
@@ -476,7 +477,7 @@ def _animate(c, by, cam, frames, dt, secs, sea, rnd):
         o["yaw"] += yaw
         if human:  # đầu và mắt hướng về người đang nhìn
             tx, ty, tz = (to[0], to[1] + friend["h"] * .7, to[2]) if to else eye if a["look_at"] == "camera" or fast < .4 else (x + v[0], y + h * .7, z + v[2])
-            hy = _clamp(_wrap(math.degrees(math.atan2(tx - x, tz - z)) - yaw), -44, 44)
+            hy = _clamp(_wrap(math.degrees(math.atan2(tx - x, tz - z)) - yaw), -32, 32)
             hp = _clamp(-math.degrees(math.atan2(ty - y - h * .7, max(.3, math.hypot(tx - x, tz - z)))), -24, 20)
             k = 1 if f == 0 else min(1, 4.5 * dt)
             head = [head[0] + (hy - head[0]) * k, head[1] + (hp - head[1]) * k]
@@ -509,13 +510,14 @@ def _camera(act, cast, frames, secs, tall) -> list[list[float]]:
         low, top = min(p[1] for _, p in seen), max(p[1] + c["h"] for c, p in seen)
         if len(seen) == 1 and kind != "wide":
             c, p = seen[0]
-            H, W = close[0] * c["h"], max(close[0] * c["h"] * .8, wide(c) * (.3 if kind == "close" else .5))
-            aim = [p[0], p[1] + close[1] * c["h"], p[2]]
+            H, W = close[0] * c["h"], wide(c) * .5 if kind != "close" else 0
+            W = max(W * (.8 if tall else 1), close[0] * c["h"] * .6, c["g"]["head"] * 1.3 * c["h"])
+            aim = [p[0] - c["g"]["neckX"] * c["h"] * .7, p[1] + close[1] * c["h"], p[2]]  # đầu có khi lệch khỏi tâm mô hình
         else:
-            H, W = (top - low) * .66, (right - left) / 2 + .25
+            H, W = (top - low) * .66, (right - left) / 2 + (-.05 if tall else .25)
             aim = [(left + right) / 2, (top + low) / 2, sum(p[2] for _, p in seen) / len(seen)]
         if kind == "wide":
-            H, W, aim[1] = H + 1.0, W + 1.3, aim[1] + .7
+            H, W, aim[1] = H + 1.0, W + (.6 if tall else 1.3), aim[1] + (.35 if tall else .7)
         d = _clamp(max(H / tv, W / th), 1.3, 22)
         if tall:
             aim[1] -= .12 * d * tv  # chừa chỗ cho phụ đề ở dưới
@@ -523,7 +525,7 @@ def _camera(act, cast, frames, secs, tall) -> list[list[float]]:
         mid = aim if mid is None else [q + (b - q) * m for q, b in zip(mid, aim)]
         dist = d if dist is None else dist + (d - dist) * m
         s = _ease(u)
-        ang, up, r = side * 13 + 9 * (u - .5), 7.0, dist * (1.05 - .1 * s)
+        ang, up, r = side * 13 + 9 * (u - .5), 3.5 if tall else 6.0, dist * (1.05 - .1 * s)
         if kind == "orbit":
             ang = side * (34 - 68 * s)
         elif kind == "push_in":

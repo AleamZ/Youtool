@@ -1,5 +1,6 @@
 """3D shots rendered by the Unity Editor on this computer, in a project of YouTool's own. Only fixed code runs; scripts give data."""
 import glob
+import hashlib
 import json
 import os
 import re
@@ -50,6 +51,11 @@ def version(exe: str) -> str:
 def chosen() -> bool:
     """Whether 3D scenes should go through Unity right now."""
     return config.get("use_blender") and not config.get("render_node_url") and config.get("engine_3d") != "blender" and bool(find())
+
+
+def stamp() -> str:
+    """Changes with the code that draws the pictures, so an improved look is never served from old clips."""
+    return hashlib.sha256(b"".join(f.read_bytes() for d in ("Editor", "Shaders") for f in sorted((HERE / d).iterdir()))).hexdigest()[:10]
 
 
 def _project(exe: str) -> Path:

@@ -15,7 +15,7 @@ Shader "YouTool/Sky"
             fixed4 _Color, _Top;
             struct v2f { float4 pos : SV_POSITION; float3 d : TEXCOORD0; };
             v2f vert (appdata_base v) { v2f o; o.pos = UnityObjectToClipPos(v.vertex); o.d = v.vertex.xyz; return o; }
-            fixed4 frag (v2f i) : SV_Target { return lerp(_Color, _Top, smoothstep(.02, .75, normalize(i.d).y)); }
+            fixed4 frag (v2f i) : SV_Target { return lerp(_Color, _Top, smoothstep(.0, .6, normalize(i.d).y)); }
             ENDCG
         }
     }
