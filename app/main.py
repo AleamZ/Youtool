@@ -220,6 +220,7 @@ class Project(BaseModel):
     goal: str = ""
     per_week: int = 2
     style: str | None = None
+    kids: bool | None = None
 
 
 @web.post("/api/projects", dependencies=OWNER)
@@ -231,7 +232,7 @@ def project_new(b: Project):
 
 @web.put("/api/projects/{pid}", dependencies=OWNER)
 def project_save(pid: int, b: Project):
-    project.save(pid, b.name, b.brief, b.audience, b.links, b.channel, b.style)
+    project.save(pid, b.name, b.brief, b.audience, b.links, b.channel, b.style, b.kids)
     engine.kick()
     return {"ok": True}
 

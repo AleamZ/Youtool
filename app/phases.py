@@ -191,7 +191,7 @@ def outline(pid) -> list[dict]:
 
 def make(d, want: str = "") -> int:
     """Ask the brain for a plan and put it in place."""
-    plan = ai.ask(Plan, engine.RULES, ASK + engine.ABOUT + acting.style_note(d.project) + engine.LEARN + (f"\nYêu cầu của chủ kênh, phải theo: {want}\n" if want.strip() else "")
+    plan = ai.ask(Plan, engine.rules(d.project), ASK + engine.ABOUT + acting.style_note(d.project) + engine.LEARN + (f"\nYêu cầu của chủ kênh, phải theo: {want}\n" if want.strip() else "")
                   + "Kế hoạch mới thay cho các phase chưa xong; phase đã xong giữ nguyên, không lặp lại.\n"
                   + engine.data({**context(d), "video_da_co": [v["title"] for v in db.q(f"SELECT title FROM videos WHERE {engine.mine(d)} AND status!='cancelled' ORDER BY id DESC LIMIT 100")]}), "kế hoạch dự án")
     if db.one("SELECT status FROM projects WHERE id=?", engine.pkey(d))["status"] == "closed":

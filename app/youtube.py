@@ -187,7 +187,7 @@ def _tags(tags) -> list[str]:
     return out
 
 
-def upload(out: dict, video: dict, script: dict, localizations: dict) -> dict:
+def upload(out: dict, video: dict, script: dict, localizations: dict, kids=False) -> dict:
     """Upload one file. The session address is saved first, so a crash resumes instead of posting twice."""
     if (out["upload_url"] or "").startswith("studio:"):
         raise Held("Lần đăng trước qua Chrome dừng giữa chừng. Hãy kiểm tra bản nháp trong YouTube Studio.")
@@ -211,7 +211,7 @@ def upload(out: dict, video: dict, script: dict, localizations: dict) -> dict:
     if not url:
         body = {"snippet": {"title": _clean(out["title"], 100), "description": _desc(out["description"]), "tags": _tags(json.loads(out["tags"])),
                             "categoryId": "27", "defaultLanguage": _lang(out["language"]), "defaultAudioLanguage": _lang(out["language"])},
-                "status": {"privacyStatus": config.get("privacy"), "selfDeclaredMadeForKids": False, "containsSyntheticMedia": bool(script.get("realistic_ai"))},
+                "status": {"privacyStatus": config.get("privacy"), "selfDeclaredMadeForKids": kids, "containsSyntheticMedia": bool(script.get("realistic_ai"))},
                 "paidProductPlacementDetails": {"hasPaidProductPlacement": False}}
         part = "snippet,status,paidProductPlacementDetails"
         if localizations:

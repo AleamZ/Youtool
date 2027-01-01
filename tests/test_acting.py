@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from app import acting, ai, config, db, engine, local, main, media, project, unity, voice
+from app import acting, ai, config, db, engine, local, main, media, project, studio, unity, voice, youtube
 from test_unity import FAKE
 
 STORY = {"title": "Đèn lồng tắt mất rồi", "description": "Gaya đi tìm ánh sáng", "tags": ["game"], "thumbnail_text": "Ai tắt đèn?",
@@ -83,6 +83,22 @@ def test_style_choice(sea):
     engine.plan(d, "anthropic", time.time()); assert not queued()  # chưa có nhân vật thì chờ, không báo lỗi
     db.run("UPDATE files SET role='character' WHERE id=1"); engine.plan(d, "anthropic", time.time()); assert queued()
     project.save(pid, "Pearl"); assert json.loads(project.get(pid)["settings"])["style"] == "story"  # lưu tên không làm mất kiểu đã chọn
+
+
+def test_for_children(sea, monkeypatch):
+    pid, asked, _ = sea; rules, sent = [], []
+    real = ai._call; monkeypatch.setattr(ai, "_call", lambda provider, system, *a, **k: rules.append(system) or real(provider, system, *a, **k))
+    monkeypatch.setattr(local, "sides", lambda x: ([Image.new("RGB", (1000, 1000), "pink")] * 4, [.5, 1.0, .4]))
+    monkeypatch.setattr(studio, "profile_of", lambda c: None); monkeypatch.setattr(youtube, "upload", lambda o, v, s, loc, kids=False: sent.append(kids) or {"id": "x", "status": {}})
+    monkeypatch.setattr(youtube, "extras", lambda *a, **k: None, raising=False)
+    for kids in (False, True):
+        project.save(pid, "Pearl", kids=kids); rules.clear(); vid = video(pid); engine.job_script(vid)
+        assert ("không làm nội dung cho trẻ em" in rules[0]) != kids and ("khai báo như vậy với YouTube" in rules[0]) == kids
+        db.update("videos", vid, status="ready", approved=1); oid = db.run("INSERT INTO outputs(video_id,channel_id,language,kind,title,description,tags,video_path) VALUES(?,1,'vi','main','x','','[]','x')", vid)
+        try: engine.job_publish(oid)
+        except Exception: pass  # phần sau khi đăng không thuộc bài này
+        assert sent[-1] == kids
+    project.save(pid, "Pearl", style="story"); assert engine.for_kids(project.get(pid))  # đổi kiểu không làm mất lựa chọn
 
 
 def act(**k):

@@ -43,7 +43,7 @@ def create(name: str, brief="", audience="", links="", channel=0, goal="", per_w
     return pid
 
 
-def save(pid, name: str, brief="", audience="", links="", channel=None, style=None):
+def save(pid, name: str, brief="", audience="", links="", channel=None, style=None, kids=None):
     p, c = get(pid), _clean(name, brief, audience, links)
     if db.one("SELECT 1 FROM projects WHERE name=? COLLATE NOCASE AND status!='closed' AND id!=?", c["name"], pid):
         raise ValueError("Đã có dự án tên này")
@@ -53,6 +53,8 @@ def save(pid, name: str, brief="", audience="", links="", channel=None, style=No
         if style not in ("", "story", "explain"):
             raise ValueError("Kiểu video không hợp lệ")
         c["settings"] = json.dumps({**db.loads(p["settings"], {}), "style": style}, ensure_ascii=False)
+    if kids is not None:
+        c["settings"] = json.dumps({**db.loads(c.get("settings") or p["settings"], {}), "kids": bool(kids)}, ensure_ascii=False)
     db.update("projects", pid, **c)
 
 
@@ -191,7 +193,7 @@ def public() -> list[dict]:
         row["phases"], row["notes"] = phases.public(p["id"]), phases.notes(p["id"])
         if p["status"] != "closed":
             own = db.loads(p["settings"], {})
-            row |= {"style": own.get("style", ""), "acts": acting.style(p), "goals": engine.goals(d), "campaign": engine.campaign(d), "settings": {k: own.get(k, "") if k in ("niche", "forbidden") else engine.cfg(d, k) for k in KEYS}}
+            row |= {"style": own.get("style", ""), "kids": bool(own.get("kids")), "acts": acting.style(p), "goals": engine.goals(d), "campaign": engine.campaign(d), "settings": {k: own.get(k, "") if k in ("niche", "forbidden") else engine.cfg(d, k) for k in KEYS}}
         out.append(row)
     return out
 

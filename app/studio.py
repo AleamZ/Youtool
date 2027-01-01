@@ -38,6 +38,7 @@ S = {
     "description": "#description-textarea #textbox",
     "thumb": "input#file-loader",
     "not_kids": 'tp-yt-paper-radio-button[name="VIDEO_MADE_FOR_KIDS_NOT_MFK"]',
+    "kids": 'tp-yt-paper-radio-button[name="VIDEO_MADE_FOR_KIDS_MFK"]',
     "more": "#toggle-button",
     "altered": 'tp-yt-paper-radio-button[name="VIDEO_HAS_ALTERED_CONTENT_%s"]',
     "tags": "#tags-container #text-input",
@@ -406,7 +407,7 @@ def use(cid: int, path: str = ""):
 
 
 # ---- đăng video -----------------------------------------------------------
-def post(cid: int, path: str, title: str, description: str, tags: list[str], privacy: str, thumb: str | None = None, altered=False, progress=lambda vid: None) -> tuple[str, list[str]]:
+def post(cid: int, path: str, title: str, description: str, tags: list[str], privacy: str, thumb: str | None = None, altered=False, progress=lambda vid: None, kids=False) -> tuple[str, list[str]]:
     """Fill in Studio's upload dialog. `progress('')` is called just before the file is handed over and `progress(id)` when
     the video id is known. From the first call on, any failure is Held: trying again could post twice."""
     if not Path(path).is_file():
@@ -478,7 +479,7 @@ def post(cid: int, path: str, title: str, description: str, tags: list[str], pri
             until(lambda: see(S["title"]).inner_text().strip() == title, 10, "điền tiêu đề")
             if thumb:
                 optional("ảnh bìa", lambda: box.locator(S["thumb"]).first.set_input_files(thumb, timeout=5000))
-            choose(S["not_kids"], "không dành cho trẻ em")
+            choose(S["kids" if kids else "not_kids"], "dành cho trẻ em" if kids else "không dành cho trẻ em")
 
             def details():
                 if not see(S["tags"]).count():
@@ -543,7 +544,7 @@ def _draft(vid: str) -> str:
     return f"Video có thể đang là bản nháp tại {where}. Hãy xem ở đó: đăng nốt rồi bấm 'Tôi đã đăng xong', hoặc xóa bản nháp rồi bấm 'Đăng lại'."
 
 
-def upload(out: dict, script: dict) -> dict:
+def upload(out: dict, script: dict, kids=False) -> dict:
     """Same result shape as youtube.upload. outputs.upload_url keeps 'studio:<id>' while the outcome is unknown."""
     if url := out["upload_url"]:
         if not url.startswith("studio:"):  # dở dang từ lúc kênh còn dùng API
@@ -555,7 +556,7 @@ def upload(out: dict, script: dict) -> dict:
         db.update("outputs", out["id"], upload_url=None if vid is None else f"studio:{vid}")
     privacy = config.get("privacy")
     vid, missing = post(out["channel_id"], out["video_path"], out["title"], out["description"], db.loads(out["tags"], []), privacy,
-                        out["thumb_path"], bool(script.get("realistic_ai")), progress)
+                        out["thumb_path"], bool(script.get("realistic_ai")), progress, kids)
     if missing:
         db.log(f"Studio không cho điền: {', '.join(missing)}", "warn")
     return {"id": vid, "status": {"privacyStatus": privacy}}

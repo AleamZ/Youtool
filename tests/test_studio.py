@@ -15,6 +15,7 @@ mode, seen = {}, []
 DIALOG = """<ytcp-uploads-dialog style="display:block"><input type=file onchange="go()"><div class="error-short"></div>
 <div id=form hidden><div id=title-textarea><div id=textbox contenteditable>file</div></div><div id=description-textarea><div id=textbox contenteditable style="white-space:pre-wrap"></div></div>
 <input type=file id=file-loader>
+<tp-yt-paper-radio-button name=VIDEO_MADE_FOR_KIDS_MFK aria-checked=false onclick=pick(this)>Kids</tp-yt-paper-radio-button>
 <tp-yt-paper-radio-button name=VIDEO_MADE_FOR_KIDS_NOT_MFK aria-checked=false onclick=pick(this)>No</tp-yt-paper-radio-button>
 <button id=toggle-button onclick="adv.hidden=false">More</button><div id=adv hidden>
 <tp-yt-paper-radio-button name=VIDEO_HAS_ALTERED_CONTENT_YES aria-checked=false onclick=pick(this)>Yes</tp-yt-paper-radio-button>
