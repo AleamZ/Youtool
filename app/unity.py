@@ -55,9 +55,10 @@ def chosen() -> bool:
 def _project(exe: str) -> Path:
     """One small project per Unity version, refreshed from the files shipped with YouTool."""
     root = db.DATA / "unity" / version(exe)
-    for src, dst in ((HERE / "Editor/YouToolRender.cs", root / "Assets/Editor/YouToolRender.cs"), (HERE / "manifest.json", root / "Packages/manifest.json")):
+    ours = [(f, root / "Assets" / f.relative_to(HERE)) for d in ("Editor", "Shaders") for f in sorted((HERE / d).iterdir())]
+    for src, dst in [*ours, (HERE / "manifest.json", root / "Packages/manifest.json")]:
         dst.parent.mkdir(parents=True, exist_ok=True)
-        if not dst.exists() or dst.name.endswith(".cs") and dst.read_bytes() != src.read_bytes():  # Unity tự ghi thêm vào manifest
+        if not dst.exists() or dst.name != "manifest.json" and dst.read_bytes() != src.read_bytes():  # Unity tự ghi thêm vào manifest
             shutil.copyfile(src, dst)
     v = root / "ProjectSettings/ProjectVersion.txt"
     if not v.exists():  # thiếu file này Unity coi là project cũ và tải thêm hàng chục gói, lần đầu mất hơn 20 phút

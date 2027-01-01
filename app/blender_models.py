@@ -104,27 +104,16 @@ def meshes(spec):
     return obs
 
 
-def picture(spec):
-    obs = meshes(spec)
-    sc = bpy.context.scene
-    bpy.context.view_layer.update()
-    pts = [o.matrix_world @ Vector(c) for o in obs for c in o.bound_box]
-    lo, hi = [min(p[i] for p in pts) for i in range(3)], [max(p[i] for p in pts) for i in range(3)]
-    mid, r = Vector([(a + b) / 2 for a, b in zip(lo, hi)]), max((Vector(hi) - Vector(lo)).length / 2, 1e-6)
+def studio(sc, *suns):
     w = bpy.data.worlds.new("w")
     sc.world = w
     w.use_nodes = True
     w.node_tree.nodes["Background"].inputs[0].default_value = (.62, .66, .72, 1)
-    for turn, power in ((-.7, 2.6), (1.1, 1.0)):
+    for turn, power in zip((-.7, 1.1), suns):
         sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
         sun.data.energy = power
         sun.rotation_euler = (.85, 0, turn)
         sc.collection.objects.link(sun)
-    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
-    sc.collection.objects.link(cam)
-    sc.camera = cam
-    cam.data.type = "ORTHO"
-    cam.data.clip_start, cam.data.clip_end = r * .01, r * 10
     sc.render.engine = "CYCLES"
     sc.cycles.samples = 12
     sc.cycles.max_bounces = 2
@@ -133,11 +122,55 @@ def picture(spec):
     sc.view_settings.view_transform = "Standard"
     sc.render.image_settings.file_format = "JPEG"
     sc.render.image_settings.quality = 88
+
+
+def picture(spec):
+    obs = meshes(spec)
+    sc = bpy.context.scene
+    bpy.context.view_layer.update()
+    pts = [o.matrix_world @ Vector(c) for o in obs for c in o.bound_box]
+    lo, hi = [min(p[i] for p in pts) for i in range(3)], [max(p[i] for p in pts) for i in range(3)]
+    mid, r = Vector([(a + b) / 2 for a, b in zip(lo, hi)]), max((Vector(hi) - Vector(lo)).length / 2, 1e-6)
+    studio(sc, 2.6, 1.0)
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    cam.data.type = "ORTHO"
+    cam.data.clip_start, cam.data.clip_end = r * .01, r * 10
     shots = {spec["back"]: Vector((-.45, 1, .38)), spec["out"]: Vector((.45, -1, .38))}  # mỗi model quay mặt một kiểu nên chụp cả hai phía; ảnh chính xong sau cùng
     for path, away in shots.items():
         view(cam, mid, r, away.normalized(), pts)
         sc.render.filepath = path
         bpy.ops.render.render(write_still=True)
+
+
+MASKS = (r"^(tua|tentacle)", r"^(toc|hair)", r"^(tay|arms?)$")  # lớp UV mà game dùng để ghi: tua, tóc, tay bên nào
+
+
+def sides(spec):
+    """Four straight-on pictures of a character, upright and filling the frame, for reading where its waist, neck and eyes are."""
+    obs = meshes(spec)
+    sc = bpy.context.scene
+    bpy.context.view_layer.update()
+    pts = [o.matrix_world @ v.co for o in obs for v in o.data.vertices]
+    lo, hi = Vector([min(p[i] for p in pts) for i in range(3)]), Vector([max(p[i] for p in pts) for i in range(3)])
+    mid, r = (lo + hi) / 2, (hi - lo).length / 2
+    studio(sc, 1.5, .8)
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    cam.data.type = "ORTHO"
+    cam.data.clip_start, cam.data.clip_end = r * .01, r * 10
+    cam.data.ortho_scale = max(hi[2] - lo[2], hi[0] - lo[0], hi[1] - lo[1])
+    for i in range(4):  # máy quay đi quanh: 0 là phía -Y
+        a = i * math.pi / 2
+        away = Vector((math.sin(a), -math.cos(a), 0))
+        cam.location = mid + away * r * 4
+        cam.rotation_euler = (math.pi / 2, 0, a)
+        sc.render.filepath = spec["out"] + f".{i}.jpg"
+        bpy.ops.render.render(write_still=True)
+    with open(spec["out"], "w") as f:
+        json.dump({"size": [hi[0] - lo[0], hi[2] - lo[2], hi[1] - lo[1]]}, f)
 
 
 def view(cam, mid, r, away, pts):
@@ -151,10 +184,37 @@ def view(cam, mid, r, away, pts):
     cam.data.ortho_scale = max(max(x) - min(x), max(y) - min(y)) * 1.06
 
 
+def read_masks(me):
+    """The moving parts a game marked in spare UV layers, one number per corner; zeros where it marked nothing."""
+    out = []
+    for want in MASKS:
+        layer, a = next((u for u in me.uv_layers if re.match(want, u.name, re.I)), None), [0.0] * (2 * len(me.loops))
+        if layer:
+            layer.data.foreach_get("uv", a)
+        out.append(a[::2])
+    return out
+
+
+def write_masks(me, masks):
+    """Keep the picture layer first, then exactly one layer per mask, so the reader knows them by order."""
+    names = [u.name for u in me.uv_layers]
+    first = next((u.name for u in me.uv_layers if u.active_render), names[0] if names else None)
+    for n in names:
+        if n != first:
+            me.uv_layers.remove(me.uv_layers[n])
+    if not first:
+        me.uv_layers.new(name="UVMap")
+    for i, vals in enumerate(masks):
+        layer, flat = me.uv_layers.new(name=f"yt{i}", do_init=False), [0.0] * (2 * len(vals))
+        flat[::2] = vals
+        layer.data.foreach_set("uv", flat)
+
+
 def convert(spec):
     obs = meshes(spec)
-    for o in obs if spec.get("turn") else []:  # mặt trước nằm phía sau: xoay nửa vòng
-        o.matrix_world = Matrix.Rotation(math.pi, 4, "Z") @ o.matrix_world
+    for o in obs if spec.get("turn") else []:  # đưa mặt trước của model về phía -Y; turn là góc của phía có mặt trước
+        o.matrix_world = Matrix.Rotation(-math.radians(spec["turn"]), 4, "Z") @ o.matrix_world
+    masks = {o.name: read_masks(o.data) for o in obs} if spec.get("rig") else {}
     for o in obs:
         me = o.data
         tint = [m for m in me.materials if any(n.type == "VERTEX_COLOR" for n in m.node_tree.nodes)]
@@ -185,6 +245,8 @@ def convert(spec):
         bpy.ops.object.bake(type="EMIT", margin=6)
         im.pack()
         me.materials[0] = paint(tex=im)
+    for o in obs if masks else []:
+        write_masks(o.data, masks[o.name])
     bpy.ops.object.select_all(action="DESELECT")
     faces = sum(len(o.data.polygons) for o in obs)
     for o in obs:
@@ -204,7 +266,7 @@ def convert(spec):
 
 for s in job["models"]:
     try:
-        (convert if job.get("glb") else picture)(s)
+        {"glb": convert, "sides": sides}.get(job.get("do"), picture)(s)
     except Exception as e:  # một file hỏng không làm dừng cả lượt
         with open(s["out"] + ".err", "w", encoding="utf-8") as f:
             f.write(f"{type(e).__name__}: {e}"[:300])

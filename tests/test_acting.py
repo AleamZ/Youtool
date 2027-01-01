@@ -1,0 +1,136 @@
+"""Stories acted by a project's own 3D characters: who can act, the AI's story, reading a body, choreography, and the Unity job."""
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from app import acting, ai, config, db, engine, local, main, media, project, unity
+from test_unity import FAKE
+
+STORY = {"title": "Đèn lồng tắt mất rồi", "description": "Gaya đi tìm ánh sáng", "tags": ["game"], "thumbnail_text": "Ai tắt đèn?",
+         "roles": [{"name": "Gaya", "model": "m1", "height": 1.6}, {"name": "Bé Cá", "model": "m999", "height": 99}],
+         "places": [{"name": "Làng biển", "kind": "underwater", "light": "dusk", "pieces": [{"model": "m3", "spot": "back", "size": 8}, {"model": "m77", "spot": "left", "size": 3}], "scatter": ["m3"]}],
+         "shots": [{"place": "Làng biển", "narration": "Gaya bơi vội về làng.", "cast": [{"who": "Gaya", "start": "off_left", "end": "left", "actions": ["surprised", "look_around"], "look_at": "Bé Cá"},
+                                                                                       {"who": "Bé Cá", "start": "right", "end": "right", "actions": ["wave"], "look_at": "Gaya"}], "camera": "two_shot", "focus": "", "pause": 9},
+                   {"place": "Làng biển", "narration": "Đèn sáng lại rồi.", "cast": [{"who": "Gaya", "start": "center", "end": "center", "actions": ["cheer"], "look_at": "camera"}], "camera": "close", "focus": "Gaya", "pause": .5}]}
+
+
+@pytest.fixture
+def sea(world, tmp_path, monkeypatch):
+    (tmp_path / "6000.6.9f1").mkdir()
+    exe = tmp_path / "6000.6.9f1/Unity"
+    exe.write_text(FAKE % sys.executable + '    if c["kind"] == "act": (home / "act.json").write_text(json.dumps(c)); assert all(pathlib.Path(x["mesh"]).stat().st_size for x in c["actors"] + c["props"])\n')
+    exe.chmod(0o755)
+    (tmp_path / "6000.6.9f1/runs").write_text("x")
+    monkeypatch.setenv("YOUTOOL_UNITY", str(exe)); monkeypatch.setattr(acting, "FILM", 4); monkeypatch.setattr(media, "FPS", 4)
+    if not shutil.which("blender"): monkeypatch.setattr(shutil, "which", lambda x, w=shutil.which: "/x/blender" if x == "blender" else w(x))
+    unity.last.update(error="", at=0.0)
+    asked = []
+    def call(provider, system, prompt, schema, note, images=()):
+        asked.append((note, prompt, [Image.open(p).size for p in images]))
+        if "truyện" in note: return json.dumps(STORY)
+        if note == "duyệt nội dung": return json.dumps({"ok": True, "score": 90, "issues": []})
+        if note == "đọc dáng nhân vật": return json.dumps({"front": 2, "body": "mermaid", "waist": 40, "neck": 62, "head_x": 50, "head_half": 15})
+        return json.dumps({"visible": True, "left_x": 35, "left_y": 50, "right_x": 65, "right_y": 50, "half_w": 8, "half_h": 8})
+    config.put("ai_provider", "anthropic"); config.put("ai_research", False); monkeypatch.setattr(ai, "_call", call)
+    pid = project.create("Pearl", "Game nuôi tiên cá")
+    fo = db.insert("folders", project_id=pid, path=str(tmp_path))
+    for n, role in ((1, "character"), (2, "creature"), (3, "building")):
+        db.insert("files", id=n, project_id=pid, folder_id=fo, rel=f"A/{role}.fbx", kind="model", size=1, mtime=1, state="done", name=role, what="x", use=4, role=role)
+    yield pid, asked, tmp_path / "6000.6.9f1/act.json"
+    unity.last.update(error="", at=0.0)
+
+
+def video(pid, **k):
+    return db.insert("videos", project_id=pid, channel_id=db.one("SELECT channel_id FROM projects WHERE id=?", pid)["channel_id"], title="Đèn", angle="vui", format="short", publish_at=9e9, **k)
+
+
+def test_story_becomes_a_script(sea, monkeypatch):
+    pid, asked, _ = sea
+    monkeypatch.setattr(local, "sides", lambda x: ([Image.new("RGB", (1000, 1000), "pink")] * 4, [.5, 1.0, .4]))
+    p = project.get(pid); assert acting.style(p) == "story" and "Không làm video giải đáp" in acting.style_note(p)
+    vid = video(pid); engine.job_script(vid)
+    v = db.one("SELECT * FROM videos WHERE id=?", vid); s = json.loads(v["script"])["main"]
+    assert v["status"] == "scripted" and [c["visual"] for c in s["scenes"]] == ["act", "act"]
+    a = s["scenes"][0]["act"]; assert [c["model"] for c in a["cast"]] == [1, 2] and a["cast"][1]["height"] == 12 and a["pause"] == 3  # mã sai được thay, số quá đà bị chặn
+    assert [x["model"] for x in a["place"]["pieces"]] == [3]
+    want = next(q for n, q, _ in asked if n == "truyện 3D"); assert '"ma": "m1"' in want and "character" in want
+    r = json.loads(db.one("SELECT rig FROM files WHERE id=1")["rig"]); assert r["front"] == 2 and r["body"] == "mermaid" and abs(r["waist"] - .4) < .01 and len(r["eyes"]) == 8
+    assert r["eyes"][0] > r["eyes"][4] and .6 < r["eyes"][1] < .95 and db.one("SELECT turn FROM files WHERE id=1")["turn"] == 180
+    n = len(asked); acting.rig(pid, 1); assert len(asked) == n  # chỉ đọc dáng một lần
+    # chủ kênh sửa lời rồi yêu cầu sửa truyện: bản gửi AI có lời mới
+    e = {k: s[k] for k in ("title", "description", "tags", "thumbnail_text")}; engine.edit_video(vid, "", {**e, "scenes": [{"narration": "Lời mới của tôi."}, {}]})
+    assert "Đã sửa truyện" in engine.rewrite(vid, "vui hơn") and any("Lời mới của tôi." in q for m, q, _ in asked if m == "truyện 3D")
+    old = video(pid, status="ready", script=json.dumps({"main": {k: v for k, v in s.items() if k != "story"}, "tr": {}})); engine.restage(old)
+    assert db.one("SELECT status,script FROM videos WHERE id=?", old) == {"status": "planned", "script": None} and db.one("SELECT 1 FROM jobs WHERE kind='script' AND ref=?", old)
+
+
+def test_style_choice(sea):
+    pid, _, _ = sea
+    project.save(pid, "Pearl", style="explain"); assert acting.style(project.get(pid)) == "explain" and not acting.style_note(project.get(pid))
+    project.save(pid, "Pearl", style="story"); db.run("UPDATE files SET role='prop'")
+    assert acting.style(project.get(pid)) == "story_wait"
+    with pytest.raises(ValueError, match="nhân vật"): engine.job_script(video(pid))
+    project.save(pid, "Pearl"); assert json.loads(project.get(pid)["settings"])["style"] == "story"  # lưu tên không làm mất kiểu đã chọn
+
+
+def act(**k):
+    c = lambda n, m, **z: {"name": n, "model": m, "height": 1.6, "start": "center", "end": "center", "look_at": "", "actions": ["idle"], **z}
+    return {"place": {"name": "x", "kind": "underwater", "light": "day", "pieces": [], "scatter": []}, "camera": "medium", "focus": "", "pause": 0, "n": 0, "cast": [c("a", 1, **k), c("b", 2, start="right", end="right")]}
+
+
+def test_choreography():
+    i, N = {n: k for k, n in enumerate(acting.CHANNELS)}, len(acting.CHANNELS)
+    rigs = {1: {**acting.plain_rig(), "body": "mermaid"}, 2: {**acting.plain_rig(), "body": "human"}}
+    for cam in acting.Camera.__args__:
+        for tall in (True, False):
+            for acts in acting.Action.__args__:
+                a = act(start="off_left", end="left", actions=[acts], look_at="b"); a["camera"] = cam
+                r = acting.perform(a, rigs, 4, tall); f = r["cast"][0]
+                assert len(f) == r["frames"] * N and len(r["camera"]) == r["frames"] * 7 and all(x == x and abs(x) < 1000 for x in f + r["camera"])
+                xs = f[i["x"]::N]; assert xs[0] < -4 and abs(xs[-1]) < 2 and max(abs(b - c) for b, c in zip(xs, xs[1:])) < .9
+                assert all(0 <= x <= 1 for x in f[i["lid"]::N] + f[i["rw"]::N] + f[i["lw"]::N]) and max(map(abs, f[i["hy"]::N])) < 90
+    r = acting.perform(act(actions=["wave"]), rigs, 4, True); assert max(r["cast"][0][i["rw"]::N]) > .95 and max(r["cast"][0][i["lw"]::N]) == 0
+    assert acting.perform(act(), rigs, 4, True) == acting.perform(act(), rigs, 4, True)  # cùng dữ liệu thì cùng hình, để dùng lại clip
+    cs = Path(unity.HERE / "Editor/YouToolPuppet.cs").read_text(encoding="utf-8")
+    assert re.search(r"enum C \{ (.*), Count \}", cs)[1].split(", ") == acting.CHANNELS
+    crowd = {"name": "x", "kind": "outdoor", "light": "day", "pieces": [{"model": 1, "spot": "back", "size": 9}, {"model": 2, "spot": "back", "size": 9}], "scatter": [3]}
+    ps = acting.props(crowd, False); assert abs(ps[0]["z"] - ps[1]["z"]) > 1 and not [p for p in ps[2:] if abs(p["x"]) < 3.5 and p["z"] < 8]
+
+
+@pytest.mark.skipif(not shutil.which("blender"), reason="cần Blender")
+def test_render_job(sea, tmp_path):
+    pid, asked, job = sea
+    import subprocess
+    (tmp_path / "A").mkdir()
+    (tmp_path / "mk.py").write_text('''
+import bpy, sys
+for n, arm in (("character", 1), ("creature", 0), ("building", 0)):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=.5, location=(0, 0, .5)); o = bpy.context.object; o.scale = (.4, .4, 1); me = o.data
+    if arm:
+        u = me.uv_layers.new(name="Tay", do_init=False)
+        for l in me.loops: u.data[l.index].uv = (1 if me.vertices[l.vertex_index].co.x > .3 else 0, 0)
+    bpy.ops.export_scene.fbx(filepath=sys.argv[-1] + "/" + n + ".fbx", use_selection=True)
+''')
+    subprocess.run(["blender", "-b", "--factory-startup", "-P", str(tmp_path / "mk.py"), "--", str(tmp_path / "A")], check=True, capture_output=True)
+    vid = video(pid); engine.job_script(vid)
+    assert [s for n, _, s in asked if n == "đọc dáng nhân vật"][0] == [(1000, 1000)] * 4 and [s for n, _, s in asked if n == "đọc mắt nhân vật"][0] == [(900, 900)]
+    s = json.loads(db.one("SELECT script FROM videos WHERE id=?", vid)["script"])["main"]; work = tmp_path / "w"; work.mkdir()
+    config.put("ai_provider", "demo")
+    clips = media.narrate(s, "vi", work); specs = media.act_shots(s, clips, (64, 112), pid, work)
+    assert len(specs) == 2 and media.unity_prepare(s, (64, 112), media.PALETTES[0], specs)
+    c = json.loads(job.read_text()); assert c["frames"] * 7 == len(c["camera"]) and c["actors"][0]["body"] == "mermaid" and c["props"]
+    import struct
+    b = Path(c["actors"][0]["mesh"]).read_bytes(); at = 4; masks = []
+    for k in "fffifff": n = struct.unpack_from("<i", b, at)[0]; masks.append(struct.unpack_from(f"<{n}{k}", b, at + 4)); at += 4 + 4 * n
+    pos, arm = masks[0], masks[6]; assert len(arm) * 3 == len(pos) and set(arm) == {0.0, 1.0}
+    side = {pos[3 * i] > 0 for i, v in enumerate(arm) if v}; assert len(side) == 1  # dấu tay nằm đúng một bên
+    out = media.build(s, "vi", "short", 0, work, pid); assert Path(out["video_path"]).exists() and out["duration"] > 4
+    # Unity hỏng thì báo lỗi, không lặng lẽ thay bằng thẻ chữ
+    shutil.rmtree(db.DATA / "clips"); [f.unlink() for f in work.glob("s*.mkv")]; (job.parent / "fail").write_text("No valid Unity Editor license found")
+    with pytest.raises(media.RenderError, match="giấy phép"): media.build(s, "vi", "short", 0, work, pid)

@@ -140,9 +140,11 @@ def draw(sc, state, caps, size, lang, pal, over_video):
     margin = W * .09
     align = "right" if lang == "ar" else "left"
     edge = W - margin if lang == "ar" else margin
-    lines, fs = fit(sc["heading"], lang, int((104 if big else 66) * U), W - 2 * margin, 4 if big else 2)
+    lines, fs = fit("" if kind == "act" else sc["heading"], lang, int((104 if big else 66) * U), W - 2 * margin, 4 if big else 2)
     lh = fs * 1.25
-    if over_video:
+    if kind == "act":
+        y = 0
+    elif over_video:
         y = H * .16 if tall else H * .82 - lh * (len(lines) - 1)
         top = y - fs * 1.4
         d.rounded_rectangle((margin * .5, top, W - margin * .5, top + lh * len(lines) + fs * .8), 24 * U, fill=(0, 0, 0, int(150 * head)))
@@ -234,31 +236,79 @@ def unity_shot(sc, size, pal) -> dict:
     return unity_spec("shot", size, pal, 8, model=sc["glb"]) if sc.get("glb") else unity_spec("shot", size, pal, 6, sc["objects"])
 
 
+def act_shots(script, clips, size, pid, work: Path) -> dict:
+    """Every scene the product's characters act in, worked out frame by frame. Scene number -> what Unity needs."""
+    from . import acting, local
+    tall, rigs, meshes, out = size[1] > size[0], {}, {}, {}
+    def mesh(n, rig):
+        if (n, rig) not in meshes:
+            try:
+                meshes[n, rig] = local.glb(pid or 0, n, rig).name
+            except (ValueError, OSError) as e:
+                if rig:
+                    raise RenderError(str(e)) from None
+                meshes[n, rig] = ""  # thiếu một món trang trí thì vẫn quay
+                db.log(f"Bỏ một món trong bối cảnh: {e}", "warn")
+        return meshes[n, rig]
+    for i, sc in enumerate(script["scenes"]):
+        if sc["visual"] != "act" or (work / f"s{i:02}.mkv").exists():
+            continue
+        act = sc["act"]
+        for a in act["cast"]:
+            if a["model"] not in rigs:
+                try:
+                    rigs[a["model"]] = acting.rig(pid or 0, a["model"])
+                except ValueError as e:
+                    raise RenderError(str(e)) from None
+        p = acting.perform(act, rigs, voice.duration(clips[i][0]) + .35 + act["pause"], tall)
+        actors = []
+        for a, f in zip(act["cast"], p["cast"]):
+            g = rigs[a["model"]]
+            actors.append({"mesh": mesh(a["model"], True), "height": a["height"] if g["body"] not in ("fish", "whale", "ray") else a["height"] * g["size"][1] / max(g["size"]),
+                           **{k: g[k] for k in ("body", "waist", "neck", "neckX", "head", "eyes")}, "f": f})
+        out[i] = {"v": 1, "kind": "act", "width": size[0], "height": size[1], "fps": acting.FILM, "frames": p["frames"], "seed": act["n"] + 1, "dark": "", "mid": "", "accent": "",
+                  "look": acting.look(act["place"], tall), "props": [{**{k: v for k, v in x.items() if k != "model"}, "mesh": m} for x in acting.props(act["place"], tall) if (m := mesh(x["model"], False))],
+                  "actors": actors, "camera": p["camera"]}
+    return out
+
+
+def _bin(name, rig=False) -> str:
+    """The unpacked numbers of a model, made on first use."""
+    glb = db.DATA / "models" / name
+    out = glb.with_suffix(".act.bin" if rig else ".bin")
+    if not out.exists():
+        tmp = out.with_suffix(".part")
+        gen.unpack(glb, tmp, rig)
+        tmp.replace(out)
+    return str(out.resolve())
+
+
 def unity_clips(specs: list[dict]) -> None:
     """Render what is not in the cache yet. One Unity start serves them all, since starting it is the slow part."""
     todo = {out: s for s in specs if not (out := _cache("unity", s)).exists()}
     if not todo:
         return
-    for s in todo.values():
-        if "model" in s and not (m := (db.DATA / "models" / s["model"]).with_suffix(".bin")).exists():
-            gen.unpack(m.with_suffix(".glb"), m)
-    unity.render([{**s, "folder": str(out.with_suffix("").resolve()), "mesh": str((db.DATA / "models" / s["model"]).with_suffix(".bin").resolve()) if "model" in s else ""}
-                  for out, s in todo.items()])
+    acts = lambda s: {k: [{**x, "mesh": _bin(x["mesh"], True)} for x in s[k]] for k in ("actors", "props") if k in s}
+    unity.render([{**s, **acts(s), "folder": str(out.with_suffix("").resolve()), "mesh": _bin(s["model"]) if "model" in s else ""} for out, s in todo.items()], max(2400, sum(s["frames"] for s in todo.values())))
     for out, s in todo.items():
         tmp, work = out.with_suffix(".part.mp4"), out.with_suffix("")
-        ff("-framerate", s["fps"], "-i", work / "f_%04d.jpg", "-c:v", "libx264", "-crf", 15, "-preset", "fast", "-pix_fmt", "yuv420p", tmp)
+        ff("-framerate", s["fps"], "-i", work / "f_%04d.jpg", *(["-vf", "eq=contrast=1.06:saturation=1.1,vignette=PI/7"] if s["kind"] == "act" else []), "-c:v", "libx264", "-crf", 15, "-preset", "fast", "-pix_fmt", "yuv420p", tmp)
         tmp.replace(out)
         shutil.rmtree(work, ignore_errors=True)
 
 
-def unity_prepare(script, size, pal) -> bool:
+def unity_prepare(script, size, pal, acts=None) -> bool:
     """Render every 3D shot of a video plus its moving background before the scenes are put together."""
     if not unity.chosen():
+        if acts:
+            raise RenderError("Cảnh có nhân vật diễn cần Unity. Mở Cài đặt > Dựng hình để cài hoặc chọn Unity")
         return False
     try:
-        unity_clips([unity_spec("backdrop", size, pal, 10)] + [unity_shot(s, size, pal) for s in script["scenes"] if is_3d(s)])
+        unity_clips(list((acts or {}).values()) + ([unity_spec("backdrop", size, pal, 10)] if any(s["visual"] != "act" for s in script["scenes"]) else []) + [unity_shot(s, size, pal) for s in script["scenes"] if is_3d(s)])
         return True
     except (unity.UnityError, gen.GenError, RenderError, OSError) as e:
+        if acts:  # không thay phim bằng thẻ chữ
+            raise RenderError(f"Unity chưa dựng được cảnh nhân vật: {e}") from None
         db.log(f"Không dựng được bằng Unity, chuyển sang cách khác: {e}", "warn")
         return False
 
@@ -442,7 +492,7 @@ def render_scene(sc, audio, caps, size, lang, pal, out: Path, in_unity=False):
     if out.exists():
         return
     W, H = size
-    dur = voice.duration(audio) + .35
+    dur = voice.duration(audio) + .35 + (sc["act"]["pause"] if sc["visual"] == "act" else 0)
     clip, back, sc = None, None, dict(sc)
     try:
         if is_3d(sc):
@@ -457,6 +507,8 @@ def render_scene(sc, audio, caps, size, lang, pal, out: Path, in_unity=False):
         db.log(f"Dùng cảnh chữ thay cho {sc['visual']}: {e}", "warn")
     if not clip and sc["visual"] in ("blender", "ai_video", "ai_image", "model3d", "asset"):
         sc["visual"] = "title"
+    if sc["visual"] == "act":
+        clip = _cache("unity", sc["shot"])
     if in_unity and not clip:
         back = unity_cached({"visual": ""}, size, pal)  # cảnh chữ và biểu đồ nằm trên nền động
     out.with_suffix(".clip").write_text(str(clip or ""), encoding="utf-8")
@@ -508,11 +560,12 @@ def build(script, lang, fmt, seed, work: Path, pid=None) -> dict:
     pal = PALETTES[seed % len(PALETTES)]
     clips = narrate(script, lang, work)
     script, mark = pick_assets(order_models(script), pid), logo(pid)
-    in_unity = unity_prepare(script, size, pal)
+    acts = act_shots(script, clips, size, pid, work)
+    in_unity = unity_prepare(script, size, pal, acts)
     chunks, at = [], 0.0
     for i, (sc, (aud, caps)) in enumerate(zip(script["scenes"], clips)):
         seg = work / f"s{i:02}.mkv"
-        render_scene({**sc, "logo": mark}, aud, caps, size, lang, pal, seg, in_unity)
+        render_scene({**sc, "logo": mark, "shot": acts.get(i)}, aud, caps, size, lang, pal, seg, in_unity)
         chunks += [(at + a, at + b, x) for a, b, x in caps]
         at += voice.duration(seg)
     lst = work / "list.txt"
@@ -557,7 +610,8 @@ def _still(work: Path, n: int) -> Image.Image | None:
     clips = list(dict.fromkeys(clips))
     if not clips:
         return None
-    ff("-ss", .5, "-i", clips[n % len(clips)], "-frames:v", 1, work / "grab.png")
+    c = clips[n * max(1, len(clips) // THUMBS) % len(clips)]
+    ff("-ss", round(voice.duration(c) * .6, 2), "-i", c, "-frames:v", 1, work / "grab.png")
     return Image.open(work / "grab.png").convert("RGB")
 
 

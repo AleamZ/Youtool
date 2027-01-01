@@ -62,6 +62,7 @@ Mỗi sản phẩm (ví dụ một game) là một dự án, gồm mô tả, kh�
 - AI chỉ nói về sản phẩm theo mô tả bạn ghi, và dùng ảnh, clip thật của dự án làm hình cho video. Ghi chú từng file, kèm giây (`0:40 đánh trùm`), để AI chọn đúng đoạn. Clip ngang được đặt vừa khung dọc của Shorts.
 - Logo hiện ở góc video và ảnh bìa. Liên kết tự thêm vào mô tả video.
 - **Thư mục trên máy** (Dự án > Tư liệu): chọn thư mục của sản phẩm, ví dụ project Unity, thay cho thêm từng file. AI đọc tài liệu (MD, TXT, PDF, DOCX, XLSX, CSV) và bảng dữ liệu rồi ghi vào Kiến thức, tự lấy ảnh, clip, logo đẹp, chụp hình từng mô hình 3D (FBX, OBJ, GLB, GLTF, cần Blender) để biết đó là gì. Mô hình dùng được làm cảnh 3D xoay trong video. Thư mục được xem lại mỗi 30 phút.
+  - **Phim 3D**: khi AI đã nhận ra nhân vật của dự án, và máy có Unity cùng Blender, video của dự án là truyện ngắn do chính các nhân vật đó diễn (bơi, đi, vẫy tay, nhìn nhau, nhảy) trong bối cảnh 3D. Nhân vật không cần có xương; miệng không cử động nên có người kể chuyện. YouTool dựng trong project Unity của riêng nó. Đổi kiểu ở Dự án > Cài đặt > Kiểu video.
   - YouTool chỉ đọc, không sửa hay xóa gì trong thư mục đó, và không nhận cả ổ đĩa, thư mục người dùng hay thư mục hệ thống.
   - Bỏ qua Library, Backend, thư mục ẩn, file có tên giống khóa hay mật khẩu; chuỗi giống khóa trong nội dung được che trước khi gửi cho AI. Việc che dựa vào mẫu nên không thay được việc cất khóa ở nơi khác.
   - Nội dung đọc được gửi tới bộ não AI đã chọn. Việc đọc dùng tối đa một nửa hạn mức AI mỗi ngày, chưa xong thì mai đọc tiếp.

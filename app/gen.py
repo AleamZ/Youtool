@@ -310,7 +310,7 @@ def parts(glb: bytes) -> list[dict]:
                     im = g["images"][src.get("source", src.get("extensions", {}).get("EXT_texture_webp", {}).get("source", 0))]
                     v = g["bufferViews"][im["bufferView"]]
                     tex = blob[v.get("byteOffset", 0):v.get("byteOffset", 0) + v["byteLength"]]
-                out.append({"pos": pos, "nor": nor, "uv": list(read(at["TEXCOORD_0"])) if "TEXCOORD_0" in at else [],
+                out.append({"pos": pos, "nor": nor, "uv": list(read(at["TEXCOORD_0"])) if "TEXCOORD_0" in at else [], "masks": [list(read(at[f"TEXCOORD_{i}"]))[::2] if f"TEXCOORD_{i}" in at else [] for i in (1, 2, 3)],
                             "tri": list(read(pr["indices"])) if "indices" in pr else list(range(len(pos) // 3)), "color": mat.get("baseColorFactor", [1, 1, 1, 1]), "tex": tex})
             for c in node.get("children", []):
                 walk(c, m)
@@ -323,7 +323,7 @@ def parts(glb: bytes) -> list[dict]:
     return out
 
 
-def unpack(glb: Path, dest: Path) -> None:
+def unpack(glb: Path, dest: Path, rig=False) -> None:
     """Rewrite a GLB as the plain list of numbers that YouToolRender.cs reads, in Unity's left-handed axes, sized to stand on a floor."""
     ps = parts(glb.read_bytes())
     lo, hi = [min(min(p["pos"][k::3]) for p in ps if p["pos"]) for k in range(3)], [max(max(p["pos"][k::3]) for p in ps if p["pos"]) for k in range(3)]
@@ -344,5 +344,7 @@ def unpack(glb: Path, dest: Path) -> None:
                 tex = b.getvalue()
             for a, c in ((q, "f"), (nor, "f"), (uv, "f"), (tri, "i")):
                 f.write(struct.pack(f"<i{len(a)}{c}", len(a), *a))
+            for a in p["masks"] if rig else []:  # tua, tóc, tay: chỉ nhân vật diễn mới có
+                f.write(struct.pack(f"<i{len(a)}f", len(a), *a))
             f.write(struct.pack("<4fi", *p["color"][:4], len(tex)) + tex)
             assert n

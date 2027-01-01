@@ -33,7 +33,7 @@ def game(world, tmp_path, monkeypatch):
             return json.dumps({"docs": no("LoiChoi"), "code": no("Heroes.cs"), "image_dirs": no("Shots ("), "clips": no("choi.mp4"), "model_dirs": no("mô hình, ví dụ")})
         if note == "đọc tài liệu":
             return json.dumps({"notes": [{"file": int(i), "text": "Gaya là nàng tiên cá"} for i in re.findall(r'"file": (\d+)', prompt)]})
-        return json.dumps({"items": [{"n": int(n), "name": "Tên " + w, "what": "Trông như " + w, "use": 0 if "man2" in w else 4, **({"right": "huy" in w} if "3D" in note else {}), "logo": "ten-game" in w} for n, w in re.findall(r"^(\d+): .*?([\w-]+)\.\w+(?: \(.*)?$", prompt, re.M)]})
+        return json.dumps({"items": [{"n": int(n), "name": "Tên " + w, "what": "Trông như " + w, "use": 0 if "man2" in w else 4, **({"right": "huy" in w, "role": "prop"} if "3D" in note else {}), "logo": "ten-game" in w} for n, w in re.findall(r"^(\d+): .*?([\w-]+)\.\w+(?: \(.*)?$", prompt, re.M)]})
     monkeypatch.setattr(ai, "_call", call)
     return g, project.create("Pearl", "Game nuôi tiên cá"), seen
 
@@ -137,7 +137,7 @@ def test_models(game, tmp_path):
     m = {x["rel"].split("/")[-1]: x for x in db.q("SELECT * FROM files WHERE kind='model' ORDER BY rel DESC") if x["state"] != "skip"}
     assert {k: x["state"] for k, x in m.items()} == {"GayaMermaid.fbx": "done", "Wall.fbx": "done", "huy_v3.fbx": "done", "ChiXuong.fbx": "error", "Hong.fbx": "error"}
     assert m["GayaMermaid.fbx"]["rel"].startswith("Assets/") and m["GayaMermaid.fbx"]["name"] == "Tên GayaMermaid" and "chuyển động" in m["ChiXuong.fbx"]["what"]
-    assert m["huy_v3.fbx"]["turn"] == 1 and m["Wall.fbx"]["turn"] == 0
+    assert m["huy_v3.fbx"]["turn"] == 180 and m["Wall.fbx"]["turn"] == 0
     def mid(n): return Image.open(local._shot(pid, m[n]["id"])).convert("RGB").getpixel((160, 170))
     for n, ch in (("GayaMermaid.fbx", 1), ("Wall.fbx", 2), ("huy_v3.fbx", 0)): c = mid(n); assert c[ch] == max(c) > 1.5 * sorted(c)[1], (n, c)
     assert not db.one("SELECT 1 FROM files WHERE kind='image' AND state='done' AND rel LIKE '%Gaya%'")  # ảnh bọc mô hình không thành tư liệu

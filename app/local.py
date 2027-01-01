@@ -12,6 +12,7 @@ import time
 import unicodedata
 import zipfile
 from pathlib import Path
+from typing import Literal
 from xml.etree import ElementTree
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -60,6 +61,7 @@ class Seen(M):
 
 class SeenModel(Seen):
     right: bool = Field(description="True nếu mặt trước (khuôn mặt, cửa chính) hiện ở hình bên phải của ô; không rõ thì False")
+    role: Literal["character", "creature", "building", "prop", "part"] = Field(description="character: nhân vật có mặt người hoặc diễn được như người; creature: con vật; building: nhà, cổng, tượng, vòm lớn; prop: cây, đá, đèn, đồ vật đứng riêng; part: mảnh ghép tường, cột, mái, sàn hoặc đồ đeo")
 
 
 class SeenModels(M):
@@ -461,7 +463,7 @@ def shoot(f, rows):
     for x in rows:
         out = _shot(x["project_id"], x["id"])
         _drop(x["project_id"], x["id"])
-        db.update("files", x["id"], turn=0)
+        db.update("files", x["id"], turn=0, rig="")
         try:
             jobs.append((x, _spec(x, f, out) | {"back": str(_back(out))}))
         except (ValueError, OSError) as e:
@@ -479,12 +481,34 @@ def shoot(f, rows):
         db.run("UPDATE files SET state=?" + (",what=?" if "what" in kw and not x["edited"] else "") + " WHERE id=?", kw["state"], *([kw["what"]] if "what" in kw and not x["edited"] else []), x["id"])
 
 
-def glb(pid, xid) -> Path:
-    """A model of the game, ready for a 3D scene. Kept until the source changes."""
+def sides(x) -> tuple[list[Image.Image], list[float]]:
+    """A model seen straight on from four sides, and its width, height and depth."""
+    if not shutil.which("blender"):
+        raise ValueError("Cần Blender để xem nhân vật của game")
+    f, out = db.one("SELECT * FROM folders WHERE id=?", x["folder_id"]), db.DATA / "tam-blender" / f"rig-{x['id']}.json"
+    out.parent.mkdir(exist_ok=True)
+    pics, err = [Path(f"{out}.{i}.jpg") for i in range(4)], Path(str(out) + ".err")
+    try:
+        out.unlink(missing_ok=True)
+        _blender({"do": "sides", "size": 1000, "models": [_spec(x, f, out)]}, 300)
+        if not out.exists():
+            raise ValueError(f"Không mở được mô hình {_stem(x['rel'])}: {err.read_text(encoding='utf-8')[:150] if err.exists() else ''}")
+        got = []
+        for p in pics:
+            with Image.open(p) as im:
+                got.append(im.convert("RGB"))
+        return got, json.loads(out.read_text(encoding="utf-8"))["size"]
+    finally:
+        for p in (out, err, *pics):
+            p.unlink(missing_ok=True)
+
+
+def glb(pid, xid, rig=False) -> Path:
+    """A model of the game, ready for a 3D scene. Kept until the source changes. `rig` keeps the marks that say which part is tail, hair or arm."""
     x = db.one("SELECT * FROM files WHERE id=? AND project_id=? AND kind='model'", xid, pid)
     if not x:
         raise ValueError(f"Dự án không có mô hình m{xid}")
-    out = db.DATA / "models" / f"game-{x['id']}-{int(x['mtime'])}-{x['size']}-{x['turn']}.glb"
+    out = db.DATA / "models" / f"game-{x['id']}-{int(x['mtime'])}-{x['size']}-{x['turn']}{'-r' if rig else ''}.glb"
     if not out.exists():
         if not shutil.which("blender"):
             raise ValueError("Cần Blender để đưa mô hình của game vào video")
@@ -492,7 +516,7 @@ def glb(pid, xid) -> Path:
         f = db.one("SELECT * FROM folders WHERE id=?", x["folder_id"])
         tmp = out.with_suffix(".part.glb")
         tmp.unlink(missing_ok=True)
-        _blender({"glb": True, "models": [_spec(x, f, tmp) | {"turn": x["turn"]}]}, 900)
+        _blender({"do": "glb", "models": [_spec(x, f, tmp) | {"turn": x["turn"], "rig": rig}]}, 900)
         err = Path(str(tmp) + ".err")
         if not tmp.exists():
             why = err.read_text(encoding="utf-8") if err.exists() else ""
@@ -755,11 +779,12 @@ def _models(f) -> bool:
         s = got.get(n)
         db.update("files", n, state="done")
         if s:
+            db.update("files", n, role=s.role)
             db.run("UPDATE files SET name=?,what=?,use=? WHERE id=? AND edited=0", s.name[:100], s.what[:400], s.use, n)  # tên chủ kênh tự đặt thì giữ
         shot = _shot(f["project_id"], n)
         if s and s.right and _back(shot).exists():  # từ đây hình chính là mặt trước, và model được xoay lại khi vào cảnh
             _back(shot).replace(shot)
-            db.update("files", n, turn=1)
+            db.update("files", n, turn=180)
         _back(shot).unlink(missing_ok=True)
     return True
 

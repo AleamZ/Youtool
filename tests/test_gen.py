@@ -169,7 +169,7 @@ def test_scenes(api, monkeypatch):
     spec = media.unity_shot(s[0], size, pal)
     assert spec["model"] == s[0]["glb"].name and not spec["objects"]
     got = []
-    monkeypatch.setattr(media.unity, "render", lambda clips, **k: got.extend(clips) or (_ for _ in ()).throw(media.unity.UnityError("giả")))
+    monkeypatch.setattr(media.unity, "render", lambda clips, *_: got.extend(clips) or (_ for _ in ()).throw(media.unity.UnityError("giả")))
     with pytest.raises(media.unity.UnityError):
         media.unity_clips([spec])
     assert got[0]["mesh"].endswith(".bin") and (db.DATA / "models" / (s[0]["glb"].stem + ".bin")).exists()

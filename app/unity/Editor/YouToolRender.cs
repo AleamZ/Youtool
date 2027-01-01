@@ -11,7 +11,7 @@ using UnityEngine.Rendering;
 public static class YouToolRender
 {
     [Serializable] public class Obj { public string shape, color, motion; public float x, y, z, size; }
-    [Serializable] public class Clip { public string kind, folder, dark, mid, accent, mesh; public int width, height, fps, frames, seed; public Obj[] objects; }
+    [Serializable] public class Clip { public string kind, folder, dark, mid, accent, mesh; public int width, height, fps, frames, seed; public Obj[] objects; public YouToolStage.Look look; public YouToolStage.Actor[] actors; public YouToolStage.Prop[] props; public float[] camera; }
     [Serializable] public class Job { public Clip[] clips; }
 
     class Mover { public Transform t; public string motion; public Vector3 pos, tilt; public float size, phase; }
@@ -34,7 +34,7 @@ public static class YouToolRender
             string[] a = Environment.GetCommandLineArgs();
             Job job = JsonUtility.FromJson<Job>(File.ReadAllText(a[Array.IndexOf(a, "-ytspec") + 1]));
             ShaderUtil.allowAsyncCompilation = false;
-            foreach (Clip c in job.clips) Render(c);
+            foreach (Clip c in job.clips) if (c.kind == "act") YouToolStage.Render(c); else Render(c);
             Debug.Log("YOUTOOL OK");
             EditorApplication.Exit(0);
         }
@@ -302,14 +302,14 @@ public static class YouToolRender
         return root;
     }
 
-    static float[] Floats(BinaryReader r)
+    public static float[] Floats(BinaryReader r)
     {
         var a = new float[r.ReadInt32()];
         Buffer.BlockCopy(r.ReadBytes(a.Length * 4), 0, a, 0, a.Length * 4);
         return a;
     }
 
-    static Vector3[] Vectors(float[] a)
+    public static Vector3[] Vectors(float[] a)
     {
         var v = new Vector3[a.Length / 3];
         for (int i = 0; i < v.Length; i++) v[i] = new Vector3(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]);

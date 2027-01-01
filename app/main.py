@@ -219,6 +219,7 @@ class Project(BaseModel):
     channel: int = 0
     goal: str = ""
     per_week: int = 2
+    style: str | None = None
 
 
 @web.post("/api/projects", dependencies=OWNER)
@@ -230,7 +231,7 @@ def project_new(b: Project):
 
 @web.put("/api/projects/{pid}", dependencies=OWNER)
 def project_save(pid: int, b: Project):
-    project.save(pid, b.name, b.brief, b.audience, b.links, b.channel)
+    project.save(pid, b.name, b.brief, b.audience, b.links, b.channel, b.style)
     engine.kick()
     return {"ok": True}
 
@@ -379,6 +380,8 @@ def video_action(vid: int, action: str):
         engine.cancel_video(vid)
     elif action == "posted":
         engine.posted_by_hand(vid)
+    elif action == "restage":
+        engine.restage(vid)
     elif action == "dubbed":
         db.run("UPDATE outputs SET status='done' WHERE video_id=? AND kind='dub'", vid)
     else:

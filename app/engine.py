@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 from pydantic import ValidationError
 
-from . import ai, config, db, gen, media, studio, unity, voice, youtube
+from . import acting, ai, config, db, gen, media, studio, unity, voice, youtube
 from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
 
 LIVE = "('planned','needs_script','needs_translation','scripted','ready')"  # video còn trên đường tới kênh
@@ -261,7 +261,7 @@ def strategy_job(ch) -> tuple:
 def make_strategy(ch):
     demo = config.get("ai_provider") == "demo"
     s = ai.ask(Strategy, RULES, "Lập chiến lược và chiến dịch cho kênh từ mục tiêu dưới đây. Dựa vào kết quả thực tế nếu có: "
-               "giữ thứ hiệu quả, bỏ thứ không hiệu quả. " + (ABOUT if proj(ch) else "") + LEARN + data({**context(ch), "ket_qua": performance(ch)}), "chiến lược")
+               "giữ thứ hiệu quả, bỏ thứ không hiệu quả. " + (ABOUT if proj(ch) else "") + acting.style_note(proj(ch)) + LEARN + data({**context(ch), "ket_qua": performance(ch)}), "chiến lược")
     set_strategy(s, demo, ch)
 
 
@@ -325,7 +325,7 @@ def job_ideas(cid):
     demo, n = config.get("ai_provider") == "demo", max(3, min(10, cfg(ch, "videos_per_week")))
     old = [v["title"] for v in db.q(f"SELECT title FROM videos WHERE {mine(everything(ch))} ORDER BY id DESC LIMIT 150")]
     r = ai.ask(Ideas, RULES, f"Đề xuất đúng {n} ý tưởng video cho chiến dịch, bằng ngôn ngữ '{main_lang(ch)}'. Không trùng ý với video đã có. "
-               "Ưu tiên kiểu tiêu đề và chủ đề từng có ctr và watched cao. " + (ABOUT + "Nếu có tư liệu thật thì ưu tiên ý tưởng quay quanh tư liệu đó.\n" if proj(ch) else "") + LEARN
+               "Ưu tiên kiểu tiêu đề và chủ đề từng có ctr và watched cao. " + (ABOUT + "Nếu có tư liệu thật thì ưu tiên ý tưởng quay quanh tư liệu đó.\n" if proj(ch) else "") + acting.style_note(proj(ch)) + LEARN
                + data({"chien_luoc": c["strategy"], **context(ch), "video_da_co": old, "ket_qua": performance(ch)}), "ý tưởng")
     have = {t.casefold() for t in old}
     for i in r.ideas[:n]:
@@ -396,7 +396,7 @@ def normalize(s: dict, pid=None) -> dict:
 def review(v, s: dict) -> Review:
     return ai.ask(Review, RULES, "Bạn là biên tập viên khó tính. Chấm kịch bản: đúng sự thật, có nguồn cho số liệu, khác biệt, mở đầu hấp dẫn, "
                   "đúng chính sách YouTube, đúng điều cấm của chủ kênh. ok=true chỉ khi điểm từ 70 và không có lỗi sự thật hay chính sách.\n"
-                  + data({"dieu_cam": cfg(desk_of(v), "forbidden"), **({"du_an": product(desk_of(v).project)} if desk_of(v).project else {}), "kich_ban": s}), "duyệt nội dung")
+                  + data({"dieu_cam": cfg(desk_of(v), "forbidden"), **({"du_an": product(desk_of(v).project)} if desk_of(v).project else {}), "kich_ban": s.get("story") or s}) + ("\nĐây là phim ngắn hư cấu do nhân vật của sản phẩm diễn: chấm câu chuyện, mở đầu, diễn biến, kết, và lời kể có khớp với hành động trong cast không. Không cần nguồn số liệu." if s.get("story") else ""), "duyệt nội dung")
 
 
 def job_script(vid):
@@ -405,6 +405,11 @@ def job_script(vid):
         return
     try:
         p = desk_of(v).project
+        if acting.style(p) == "story_wait":
+            raise ValueError("Dự án chọn kiểu nhân vật 3D diễn nhưng chưa có nhân vật nào dùng được. Mở dự án > Tư liệu > Thư mục trên máy để chọn thư mục game, và cài Unity, Blender trong Cài đặt")
+        if acting.style(p) == "story":
+            save_script(vid, *write_story(v, p))
+            return
         facts = ai.research(f"{v['title']} ({v['angle']})" + (f". Sản phẩm: {p['name']}, trang chính thức: {p['links'] or 'chưa có'}" if p else ""))
         past = performance(desk_of(v), 10)
         learn = "\nRút kinh nghiệm từ các video trước khi viết tiêu đề, chữ ảnh bìa và mở đầu. " + LEARN + data({"ket_qua": past}) if past else ""
@@ -418,6 +423,27 @@ def job_script(vid):
         db.update("videos", vid, status="needs_script")
         return
     save_script(vid, s, r)
+
+
+def write_story(v, p, want="", old=None) -> tuple:
+    """A short film for the project's own characters, checked like any other script. Their bodies are read here, so rendering needs no AI."""
+    past = performance(desk_of(v), 10)
+    base = acting.prompt(v, p, main_lang(desk_of(v))) + ("\nRút kinh nghiệm từ các video trước. " + LEARN + data({"ket_qua": past}) if past else "")
+    if old:
+        base += f"\nĐây là truyện hiện có. Sửa theo yêu cầu của chủ kênh: {want}\nYêu cầu về độ dài được ưu tiên. Giữ nguyên từng chữ những cảnh không bị yêu cầu đổi.\n" + data(old)
+    elif want:
+        base += f"\nYêu cầu của chủ kênh, phải theo: {want}\n"
+    s = acting.script(ai.ask(acting.Story, RULES, base, "truyện 3D").model_dump(), p["id"])
+    r = review(v, s)
+    if not r.ok and not old:
+        s = acting.script(ai.ask(acting.Story, RULES, base + "\nBản trước bị trả lại, hãy viết lại và sửa hết các lỗi:\n" + data({"ban_truoc": s["story"], "loi": r.issues}), "sửa truyện 3D").model_dump(), p["id"])
+        r = review(v, s)
+    for n in {a["model"] for c in s["scenes"] for a in c["act"]["cast"]}:
+        try:
+            acting.rig(p["id"], n)
+        except ai.CapReached:
+            break  # lúc dựng sẽ đọc tiếp
+    return s, r
 
 
 def save_script(vid, s: dict, r: Review | None):
@@ -849,6 +875,13 @@ def rewrite(vid, want: str) -> str:
     if v["status"] not in EDITABLE:
         raise ValueError("Video này không sửa được nữa")
     old = db.loads(v["script"])["main"]
+    p = desk_of(v).project
+    if p and (old.get("story") or acting.style(p) == "story"):
+        s, r = write_story(v, p, want, acting.told(old) if old.get("story") else None)
+        if not r.ok:
+            raise ValueError("Bản sửa chưa đạt kiểm duyệt nên chưa áp dụng: " + "; ".join(r.issues)[:250])
+        replace_script(vid, s, r, v["script"])
+        return f"Đã sửa truyện của video #{vid}, đang dựng lại"
     s = normalize(ai.ask(Script, RULES, script_prompt(v) + f"\nĐây là kịch bản hiện có. Sửa theo yêu cầu của chủ kênh: {want}\n"
                          "Yêu cầu về độ dài của chủ kênh được ưu tiên. Giữ nguyên từng chữ những cảnh không bị yêu cầu đổi.\n" + data(old), "sửa kịch bản").model_dump(), v["project_id"])
     r = review(v, s)
@@ -860,6 +893,25 @@ def rewrite(vid, want: str) -> str:
         return f"Đã sửa kịch bản video #{vid}" + (", đang dựng lại cảnh đã đổi" if again else "")
     replace_script(vid, s, r, v["script"])
     return f"Đã viết lại kịch bản video #{vid}, đang dựng lại"
+
+
+def restage(vid):
+    """Throw a narrated explainer away and have the project's 3D characters act the same idea."""
+    v = db.one("SELECT * FROM videos WHERE id=?", vid)
+    p = v and desk_of(v).project
+    if not p or acting.style(p) != "story":
+        raise ValueError("Dự án chưa có nhân vật 3D để diễn, hoặc đang chọn kiểu video giải đáp")
+    if v["status"] not in (*EDITABLE, "planned", "needs_script"):
+        raise ValueError("Video này không làm lại được nữa")
+    with EDIT:
+        if busy(vid):
+            raise ValueError("Video đang được dựng hoặc đang đăng. Hãy thử lại sau vài phút")
+        db.run("DELETE FROM jobs WHERE kind IN('script','render') AND ref=? AND status IN('queued','failed')", vid)
+        db.update("videos", vid, status="planned", script=None, qa=None, error="", approved=0)
+        db.run("DELETE FROM outputs WHERE video_id=?", vid)
+        shutil.rmtree(db.DATA / "videos" / str(vid), ignore_errors=True)
+        db.enqueue("script", vid)
+    db.log(f"Video #{vid} được viết lại thành truyện do nhân vật 3D diễn")
 
 
 def replace_script(vid, s: dict, r: Review | None, was: str | None):

@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS folders(        -- thư mục trên máy mà dự án
 CREATE TABLE IF NOT EXISTS files(          -- kind: doc | code | image | clip | model; state: new | look | seen | done | skip | error
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, folder_id INTEGER NOT NULL, rel TEXT NOT NULL, kind TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, state TEXT NOT NULL,
   name TEXT NOT NULL DEFAULT '', what TEXT NOT NULL DEFAULT '', use INTEGER NOT NULL DEFAULT 0, rank INTEGER NOT NULL DEFAULT 0, edited INTEGER NOT NULL DEFAULT 0,
-  asset_id INTEGER, note_id INTEGER, turn INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, UNIQUE(folder_id, rel));
+  asset_id INTEGER, note_id INTEGER, turn INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT '', rig TEXT NOT NULL DEFAULT '', created REAL NOT NULL, UNIQUE(folder_id, rel));
 CREATE INDEX IF NOT EXISTS files_of ON files(project_id, kind, state);
 CREATE TABLE IF NOT EXISTS phases(         -- status: todo | running | done | dropped
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, name TEXT NOT NULL, goal TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL,
@@ -85,7 +85,7 @@ _migrating = threading.Lock()
 def _migrate(c: sqlite3.Connection) -> None:
     """Bring a database from before channels had campaigns of their own up to date."""
     cols = lambda t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")}
-    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat") and "handle" in cols("channels"):
+    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat") and "handle" in cols("channels") and "rig" in cols("files"):
         return
     c.execute("BEGIN IMMEDIATE")
     try:
@@ -96,8 +96,9 @@ def _migrate(c: sqlite3.Connection) -> None:
                 c.execute(f"ALTER TABLE {t} ADD COLUMN project_id INTEGER")
         if "project_id" not in cols("chat"):
             c.execute("ALTER TABLE chat ADD COLUMN project_id INTEGER")
-        if "turn" not in cols("files"):
-            c.execute("ALTER TABLE files ADD COLUMN turn INTEGER NOT NULL DEFAULT 0")
+        if "rig" not in cols("files"):
+            for k in ("turn INTEGER NOT NULL DEFAULT 0", "role TEXT NOT NULL DEFAULT ''", "rig TEXT NOT NULL DEFAULT ''"):
+                c.execute(f"ALTER TABLE files ADD COLUMN {k}")
             c.execute("UPDATE files SET state='look' WHERE kind='model' AND state IN('seen','done')")  # hình cũ chỉ có một phía và có thể bị đen
         if "handle" not in cols("channels"):
             c.execute("ALTER TABLE channels ADD COLUMN handle TEXT NOT NULL DEFAULT ''")
