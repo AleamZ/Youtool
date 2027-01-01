@@ -151,3 +151,12 @@ def test_reads_the_gmail_of_a_channel(world, monkeypatch):
     assert tools.people()["google"] == {cid: ""}  # chưa có file thì để trống, không lỗi
     d = studio.profile_dir("gm1") / "Default"; d.mkdir(parents=True); (d / "Preferences").write_text(json.dumps({"account_info": [{"email": "a@example.com"}]}), encoding="utf-8")
     assert tools.people()["google"] == {cid: "a@example.com"}
+
+
+def test_codex_uses_a_model_the_account_has(world, monkeypatch):
+    from app import models
+    monkeypatch.setitem(models.ASK, "codex_model", lambda: [{"id": "nho", "name": "Nhỏ"}]); models._kept.clear()
+    config.put("codex_model", "lon"); assert ai.codex_model() == "nho" and config.get("codex_model") == "lon"
+    config.put("codex_model", "nho"); assert ai.codex_model() == "nho"; config.put("codex_model", ""); assert ai.codex_model() == ""
+    monkeypatch.setitem(models.ASK, "codex_model", lambda: []); models._kept.clear(); config.put("codex_model", "lon"); assert ai.codex_model() == "lon"
+    models._kept.clear()

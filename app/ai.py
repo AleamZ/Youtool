@@ -119,7 +119,7 @@ def test() -> str:
         raise ValueError("Cách kết nối này không cần kiểm tra")
     t = time.time()
     ask(Ping, "Bạn đang được kiểm tra kết nối.", "Trả về JSON với ok = true.", TEST, backup=False)
-    m = own(config.get("ai_provider"), "model") or "model Codex tự chọn"
+    m = (codex_model() if config.get("ai_provider") == "codex" else own(config.get("ai_provider"), "model")) or "model Codex tự chọn"
     return f"Kết nối tốt với {m}, trả lời sau {time.time() - t:.0f} giây"
 
 
@@ -350,6 +350,19 @@ def codex_path() -> str:
         raise AIError("Chưa cài Codex. Hãy chạy lại lệnh cài requirements.txt") from None
 
 
+def codex_model() -> str:
+    """The chosen model, or the nearest one the signed-in account may use: each ChatGPT plan offers its own list."""
+    from . import models
+    want = config.get("codex_model")
+    if not want:
+        return want
+    try:
+        ids = [m["id"] for m in models.offered("codex_model")["models"]]
+    except ValueError:
+        return want  # không hỏi được danh sách thì cứ thử model đã chọn
+    return want if want in ids else ids[0]
+
+
 def _codex(system, prompt, schema, note, images=()) -> str:
     """Codex without its interface, signed in by the owner with ChatGPT or paid with an OpenAI API key."""
     exe, plan, env = codex_path(), config.get("codex_auth") == "plan", clean_env()
@@ -365,7 +378,7 @@ def _codex(system, prompt, schema, note, images=()) -> str:
         cmd.insert(2, f"--image={Path(f).resolve()}")
     for f in CODEX_OFF:
         cmd += ["--disable", f]
-    model = config.get("codex_model")
+    model = codex_model()
     if model:
         cmd += ["-m", model]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
