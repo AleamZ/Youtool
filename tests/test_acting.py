@@ -179,3 +179,32 @@ for n, arm in (("character", 1), ("creature", 0), ("building", 0)):
     # Unity hỏng thì báo lỗi, không lặng lẽ thay bằng thẻ chữ
     shutil.rmtree(db.DATA / "clips"); [f.unlink() for f in work.glob("s*.mkv")]; (job.parent / "fail").write_text("No valid Unity Editor license found")
     with pytest.raises(media.RenderError, match="giấy phép"): media.build(s, "vi", "short", 0, work, pid)
+
+
+def test_long_film_is_written_in_parts(sea, monkeypatch):
+    """Eighteen minutes don't fit one answer: an outline, then parts that share people and places; later edits go piece by piece."""
+    pid, asked, _ = sea
+    monkeypatch.setattr(acting, "rig", lambda *a: acting.plain_rig())
+    long_, was = {**STORY, "shots": STORY["shots"] * 11}, ai._call
+    def call(provider, system, prompt, schema, note, images=()):
+        if note == "dàn ý phim dài":
+            asked.append((note, prompt, [])); return json.dumps({"title": "Nửa lá thư", "description": "d", "tags": [], "thumbnail_text": "Thư", "people": ["Gaya"], "settings": ["Làng biển"], "parts": ["một", "hai", "ba", "bốn"]})
+        if note.startswith("truyện 3D, phần") or note == "sửa truyện 3D":
+            asked.append((note, prompt, [])); return json.dumps(long_ if "phần" in note else {**STORY, "shots": STORY["shots"][:1] * 11})
+        return was(provider, system, prompt, schema, note, images)
+    monkeypatch.setattr(ai, "_call", call)
+    vid = video(pid); db.update("videos", vid, format="long", angle="Lá thư bí ẩn")
+    engine.rewrite(vid, "tối thiểu 15 phút, mục tiêu 17–20 phút. " + "chi tiết " * 200 + "HẾT")
+    assert db.one("SELECT angle FROM videos WHERE id=?", vid)["angle"].endswith("HẾT")  # yêu cầu dài không bị cắt đuôi
+    engine.job_script(vid); s = json.loads(db.one("SELECT script FROM videos WHERE id=?", vid)["script"])["main"]
+    notes = [n for n, *_ in asked if n.startswith("truyện 3D, phần")]; assert notes == [f"truyện 3D, phần {i}/4" for i in range(1, 5)]
+    assert len(s["scenes"]) == 88 and s["title"] == "Nửa lá thư" and len(s["story"]["roles"]) == 2
+    last = next(q for n, q, _ in asked if n.endswith("4/4")); assert "Gaya bơi vội về làng." in last and "phần kết" in last and "20-30 cảnh" not in last
+    asked.clear(); engine.rewrite(vid, "đổi lời cảnh đầu")
+    assert [n for n, *_ in asked if "sửa" in n] == ["sửa truyện 3D"] * 4
+    assert engine.edit_video(vid, "", {"title": "Mới", "description": "", "tags": [], "thumbnail_text": "Thư"}) in (True, False)  # phim nhiều cảnh vẫn sửa tay được
+
+
+@pytest.mark.parametrize("text,n", [("tối thiểu 15 phút, mục tiêu 17–20 phút", 18), ("dài 10 phút. Yêu cầu: mục tiêu 18 phút", 18), ("tập 1 tôi muốn ít nhất phải 15 phút", 15), ("kể 5 phút trước bão", 0), ("3 phút đầu thật hay", 0), ("", 0)])
+def test_length_in_words(text, n):
+    assert engine.minutes(text) == n

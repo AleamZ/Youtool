@@ -87,6 +87,22 @@ class Story(M):
         return self
 
 
+class Beats(M):
+    title: str
+    description: str
+    tags: list[str]
+    thumbnail_text: str = Field(description="2-5 từ")
+    people: list[str] = Field(description="Nhân vật dùng cho cả phim: tên, mã mô hình, tính cách")
+    settings: list[str] = Field(description="Bối cảnh dùng chung: tên và mô tả")
+    parts: list[str] = Field(description="Dàn ý từng phần, theo thứ tự")
+
+    @model_validator(mode="after")
+    def some(self):
+        if not self.parts:
+            raise ValueError("thiếu dàn ý các phần")
+        return self
+
+
 class Rig(M):
     front: int = Field(description="Hình nào thấy khuôn mặt hoặc mặt trước của vật: 0, 1, 2 hay 3")
     body: BODIES = Field(description="mermaid: thân người đuôi cá; jelly: thân người với tua sứa hoặc bạch tuộc; human: hai chân; fish: cá nằm ngang; whale: cá voi, cá heo; ray: cá đuối dang cánh; other: còn lại")
@@ -139,7 +155,7 @@ def style_note(p) -> str:
     return STYLE if style(p).startswith("story") else ""
 
 
-def prompt(v, p, lang) -> str:
+def prompt(v, p, lang, minutes=0) -> str:
     from . import engine, local
     about = f"{v['title']} {v['angle']}"
     its = engine.product(p, about)
@@ -147,7 +163,7 @@ def prompt(v, p, lang) -> str:
     want = set(w for w in local._words(about) if len(w) > 2)
     hit = lambda x: -len(want & set(local._words(f"{x['rel'].rsplit('/', 1)[-1]} {x['name']} {x['what']}")))
     its.pop("mo_hinh_3d_trong_san_pham", None)
-    size = "8-12 cảnh ngắn, tổng lời nói 80-120 từ, dưới 55 giây" if v["format"] == "short" else "20-30 cảnh, tổng lời nói 450-800 từ"
+    size = "8-12 cảnh ngắn, tổng lời nói 80-120 từ, dưới 55 giây" if v["format"] == "short" else f"khoảng {minutes} phút theo yêu cầu của chủ kênh, {max(6, minutes * 4)}-{max(8, minutes * 5)} cảnh, tổng lời nói khoảng {minutes * 140} từ" if minutes else "20-30 cảnh, tổng lời nói 450-800 từ"
     return (f"Viết một phim ngắn 3D bằng {config.LANGS[lang]}: '{v['title']}'. Góc nhìn: {v['angle']}\nĐộ dài: {size}." + STYLE + engine.ABOUT
             + "Cách làm:\n- Chỉ dùng mô hình trong dien_vien làm roles và trong boi_canh làm pieces, scatter; ghi đúng mã.\n"
               "- Nhân vật tự nói, miệng cử động theo lời. Phần lớn cảnh là lời thoại của nhân vật (speaker), mỗi cảnh một người nói, người kia đáp ở cảnh sau. Lời thoại ngắn, tự nhiên, đúng tính cách, có cảm xúc.\n"

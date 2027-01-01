@@ -176,6 +176,26 @@ def retry_step(pid, sid):
     db.enqueue("project_step", sid)
 
 
+def rush_step(pid, sid) -> str:
+    """The owner wants this step now: it goes ahead of its phase and of all other work. A video keeps its publishing time."""
+    with LOCK:
+        s = step(pid, sid)
+        if s["status"] in ("done", "dropped"):
+            raise ValueError("Bước này đã xong")
+        db.update("steps", sid, rush=time.time())
+        if s["kind"] == "video":
+            if not s["video_id"]:
+                s["video_id"] = engine.add_video(s["title"], s["detail"], s["format"], False, engine.desk(pid=pid))
+                db.update("steps", sid, status="running", video_id=s["video_id"])
+            return engine.rush_video(s["video_id"])
+        if config.get("ai_provider") in ("none", "mcp", "demo"):
+            raise ValueError("Hãy chọn một bộ não AI ở trang Cài đặt trước")
+        db.run("DELETE FROM jobs WHERE kind='project_step' AND ref=? AND status='failed'", sid)
+        db.update("steps", sid, status="running", result="", tries=0)
+        db.hurry("project_step", sid)
+    return f"Bước '{s['title']}' {engine.soon(engine.desk(pid=pid))}"
+
+
 def context(d) -> dict:
     pid = engine.pkey(d)
     c = engine.campaign(d)
@@ -273,7 +293,7 @@ def public(pid) -> list[dict]:
     out = db.q("SELECT id,name,goal,status FROM phases WHERE project_id=? AND status!='dropped' ORDER BY position", pid)
     for f in out:
         f["steps"] = []
-        for s in db.q("""SELECT s.id,s.kind,s.title,s.detail,s.format,s.status,s.video_id,s.result,s.tries,v.id vid,v.status vs,v.tries vn,v.title vt,v.publish_at at,v.approved,
+        for s in db.q("""SELECT s.id,s.kind,s.title,s.detail,s.format,s.status,s.video_id,s.result,s.tries,MAX(s.rush,COALESCE(v.rush,0)) rush,v.id vid,v.status vs,v.tries vn,v.title vt,v.publish_at at,v.approved,
                 (SELECT published FROM outputs WHERE video_id=v.id AND kind='main') posted FROM steps s LEFT JOIN videos v ON v.id=s.video_id
                 WHERE s.phase_id=? AND s.status!='dropped' ORDER BY s.position""", f["id"]):
             busy = ("project_step", s["id"]) in live or any((k, s["video_id"]) in live for k in ("script", "render")) and s["kind"] == "video"
@@ -285,6 +305,10 @@ def public(pid) -> list[dict]:
             else:
                 s["now"] = "Đang làm" if busy else {"running": "Chờ tới lượt", "failed": "Bị lỗi, sẽ tự thử lại" if s["tries"] < activity.TRIES else "Không làm được, đã bỏ qua", "done": s["result"], "todo": ""}[s["status"]]
             s["busy"] = busy
+            s["can_rush"] = s["status"] != "done" and not busy and not s["rush"] and (s["kind"] == "ai" or s["vs"] in (None, *engine.AHEAD))
+            s["rush"] = bool(s["rush"]) and s["status"] != "done" and (s["kind"] == "ai" or s["vs"] in engine.AHEAD)
+            if s["rush"] and not busy and s["now"] in ("Chờ tới lượt", "Đã lên lịch", "Chờ dựng"):
+                s["now"] = "Làm ngay, chờ bắt đầu"
             broken = s["vs"] in ("held", "failed")
             if broken and not activity.spent({"id": s["vid"], "status": s["vs"], "tries": s["vn"]}):
                 s["now"], broken = "Bị lỗi, sẽ tự thử lại", False

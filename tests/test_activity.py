@@ -49,7 +49,11 @@ def test_says_what_a_project_waits_for(world, monkeypatch):
     h = lambda: activity.public()["projects"][p]["hold"]
     assert h() is None
     db.insert("videos", project_id=p, channel_id=None, title="V", angle="", format="short", status="planned", publish_at=time.time() + 9 * 86400)
-    assert "'V'" in h()["text"] and h()["at"] > time.time() + 5 * 86400
+    assert h() is None  # còn việc thì làm tiếp, không đợi gần ngày đăng
+    a = [db.insert("videos", project_id=p, channel_id=None, title=f"R{i}", angle="", format="short", status="ready", publish_at=time.time() + (i + 1) * 86400) for i in range(5)]
+    config.put("require_approval", True); assert "5 video, chờ bạn duyệt" in h()["text"] and "Còn 1 video" in h()["text"]
+    config.put("require_approval", False); assert "'R0' đăng trước" in h()["text"] and h()["at"] < time.time() + 86401
+    for i in a: db.update("videos", i, status="published")
     monkeypatch.setattr(acting, "style", lambda p: "story_wait"); monkeypatch.setattr(acting, "can_act", lambda: True)
     assert "nối thư mục" in h()["text"]
     f = db.insert("folders", project_id=p, path="/x"); [db.run("INSERT INTO files(project_id,folder_id,rel,kind,state,size,mtime,created) VALUES(?,?,?,'model',?,1,1,1)", p, f, r, s) for r, s in (("a.fbx", "seen"), ("b.fbx", "done"))]

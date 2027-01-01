@@ -3,6 +3,8 @@ import json
 import sqlite3
 import time
 
+import pytest
+
 from app import activity, ai, chat, config, db, engine, phases, project
 from app.demo import answer
 from app.schemas import Plan
@@ -158,3 +160,40 @@ def test_old_plans_and_broken_videos(world):
     assert st(held) == "cancelled" and st(half) == "held"
     a = activity.public()["projects"][p]
     assert [(x["video"], x["auto"]) for x in a["stuck"]] == [(half, None)] and not a["you"]
+
+
+def test_do_it_now(say, web, monkeypatch):
+    """"Làm ngay" puts one step or video ahead of everything, keeps its publishing time, and an idle project doesn't wait for the date."""
+    from app import activity
+    ran = []; monkeypatch.setattr(engine, "kick", lambda: None)
+    a = project.create("A", "x", goal="g"); d = engine.desk(pid=a); far = time.time() + 20 * 86400
+    f1, f2 = phases.add_phase(a, "P1"), phases.add_phase(a, "P2")
+    s1, s2 = phases.add_step(a, f1, "ai", "Một"), phases.add_step(a, f2, "ai", "Hai"); s3 = phases.add_step(a, f2, "video", "Phim", "góc", "long")
+    act_ = lambda w, i: web.post(f"/api/projects/{a}/steps/{i}/{w}"); db.run("DELETE FROM jobs")
+    db.enqueue("stats"); r = act_("rush", s2).json(); assert "làm ngay bây giờ" in r["text"]
+    assert engine.claim(False)["ref"] == s2 and db.one("SELECT status FROM phases WHERE id=?", f2)["status"] == "todo"  # vượt phase và vượt việc khác
+    st = {s["id"]: s for f in phases.public(a) for s in f["steps"]}; assert st[s2]["rush"] and not st[s2]["can_rush"] and st[s1]["can_rush"]
+    assert "Giờ đăng giữ nguyên" in act_("rush", s3).json()["text"]; v = db.one("SELECT * FROM videos WHERE id=(SELECT video_id FROM steps WHERE id=?)", s3)
+    assert v["rush"] and not v["approved"] and db.one("SELECT run_at FROM jobs WHERE kind='script' AND ref=?", v["id"])["run_at"] == 1
+    db.update("videos", v["id"], publish_at=far); db.run("DELETE FROM jobs"); engine.job_script(v["id"])
+    assert db.one("SELECT run_at FROM jobs WHERE kind='render' AND ref=?", v["id"])["run_at"] == 1 and db.one("SELECT publish_at FROM videos WHERE id=?", v["id"])["publish_at"] == far
+    db.update("videos", v["id"], status="ready"); assert web.post(f"/api/videos/{v['id']}/rush").status_code == 400
+    assert act_("rush", 999).status_code == 400
+    # dự án rảnh: viết trước dù còn lâu mới đăng, từng video một, tới khi đủ số làm sẵn
+    b = project.create("B", "x", goal="g"); db.run("DELETE FROM jobs"); ids = [db.insert("videos", project_id=b, channel_id=v["channel_id"], title=f"B{i}", angle="", format="short", publish_at=far + i) for i in range(2)]
+    e = engine.desk(pid=b); phases.add_step(b, phases.add_phase(b, "P"), "ai", "x")
+    jobs = lambda: [j["ref"] for j in db.q("SELECT ref FROM jobs WHERE kind='script' AND status='queued'")]
+    engine.plan(e, "anthropic", time.time()); engine.plan(e, "anthropic", time.time()); assert jobs() == ids[:1]
+    for i in range(activity.KEEP): db.insert("videos", project_id=b, channel_id=v["channel_id"], title=f"R{i}", angle="", format="short", status="ready", publish_at=far)
+    db.run("DELETE FROM jobs"); engine.plan(e, "anthropic", time.time()); assert jobs() == []
+    db.update("videos", ids[1], rush=1); engine.plan(e, "anthropic", time.time()); assert jobs() == ids[1:]  # bảo làm ngay thì vẫn làm
+    # đăng dở thì không làm lại; qua chat
+    db.update("videos", ids[0], status="held"); db.run("INSERT INTO outputs(video_id,language,kind,upload_url) VALUES(?,'vi','main','studio:x')", ids[0])
+    with pytest.raises(ValueError): engine.rush_video(ids[0])
+    from app import chat
+    blank = {"title": "", "text": "", "value": "", "format": ""}
+    assert "làm ngay" in chat.perform({"do": "rush", "id": s1, "key": "step", **blank}, d) and chat.label({"do": "rush", "id": s1, "key": "step", **blank}) == "Làm ngay: Một"
+    with pytest.raises(ValueError): chat.perform({"do": "rush", "id": s1, "key": "step", **blank}, e)
+    w = db.insert("videos", project_id=a, channel_id=v["channel_id"], title="Mới", angle="cũ", format="long", publish_at=far); config.put("paused", True)
+    assert "Bắt đầu chạy" in chat.perform({"do": "video_rewrite", "id": w, "key": "", **{**blank, "text": "dài 18 phút"}}, d)
+    assert db.one("SELECT run_at FROM jobs WHERE kind='script' AND ref=?", w)["run_at"] == 1 and engine.minutes(db.one("SELECT angle FROM videos WHERE id=?", w)["angle"]) == 18

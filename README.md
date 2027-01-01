@@ -87,6 +87,10 @@ Dưới ô nhắn có ba nút:
 - **@:** nhắc tới dự án, video, nhân vật, tư liệu hoặc kênh để AI biết bạn nói về cái nào. Nhắc một dự án ở chat chung thì AI làm việc trong dự án đó.
 - **Kẹp giấy:** gửi ảnh, clip, PDF, Word, Excel và tệp chữ, tối đa 8 tệp một tin. Cũng có thể dán ảnh hoặc kéo tệp vào. Bảo AI lưu thì tệp vào Tư liệu của dự án.
 
+## Làm ngay
+
+Bấm **⚡ Làm ngay** ở một bước, một video, hoặc nhắn "làm ngay" trong chat thì việc đó chạy trước mọi việc khác. Giờ đăng và việc chờ duyệt giữ nguyên. Dự án đang rảnh mà còn việc thì YouTool tự làm tiếp, mỗi dự án làm sẵn tối đa 5 video chờ đăng. Muốn video dài thì nói số phút, ví dụ "mục tiêu 18 phút", tối đa 30 phút.
+
 ## Thử trước, không cần key
 
 **Cài đặt › Bộ não AI**, chọn bộ não **Chạy thử, không cần key**. Thêm một mục tiêu rồi bấm **Bắt đầu chạy**. Phần mềm dựng một Shorts mẫu với tiếng thử và không đăng lên YouTube.

@@ -113,8 +113,8 @@ class Script(M):
 
     @model_validator(mode="after")
     def size(self):
-        if not 1 <= len(self.scenes) <= 40:
-            raise ValueError("kịch bản cần 1-40 cảnh")
+        if not 1 <= len(self.scenes) <= 160:
+            raise ValueError("kịch bản cần 1-160 cảnh")
         return self
 
 

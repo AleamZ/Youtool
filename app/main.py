@@ -117,7 +117,7 @@ def password(b: Password):
 def state(channel: int = 0):
     ch = engine.desk(channel) or None  # trang quản lý xem từng kênh một
     k = engine.key(ch)
-    vids = db.q("SELECT id,title,angle,format,status,error,publish_at,demo,approved,project_id FROM videos WHERE status!='cancelled' AND channel_id IS ? ORDER BY COALESCE(publish_at,created) DESC LIMIT 100", k)
+    vids = db.q("SELECT id,title,angle,format,status,error,publish_at,demo,approved,project_id,rush FROM videos WHERE status!='cancelled' AND channel_id IS ? ORDER BY COALESCE(publish_at,created) DESC LIMIT 100", k)
     outs = db.q("""SELECT o.id,o.video_id,o.language,o.kind,o.status,o.title,o.upload_url LIKE 'studio:%' draft,o.youtube_id,o.published,o.privacy,o.duration,o.audio_path IS NOT NULL audio,o.video_path IS NOT NULL video,
         o.srt_path IS NOT NULL srt, o.thumb_path IS NOT NULL thumb,(SELECT views FROM stats WHERE scope='video' AND ref=o.youtube_id ORDER BY day DESC LIMIT 1) views FROM outputs o ORDER BY o.kind='dub',o.kind='channel',o.id""")
     for v in vids:
@@ -441,19 +441,22 @@ def cast_do(pid: int, xid: int, act: str):
 
 @web.post("/api/projects/{pid}/{what}/{id}/{act}", dependencies=OWNER)
 def plan_action(pid: int, what: str, id: int, act: str):
-    do = {("steps", "drop"): phases.drop_step, ("steps", "retry"): phases.retry_step,
+    do = {("steps", "rush"): phases.rush_step, ("steps", "drop"): phases.drop_step, ("steps", "retry"): phases.retry_step,
           ("phases", "start"): phases.start_phase, ("phases", "drop"): phases.drop_phase}.get((what, act))
     if not do:
         raise HTTPException(404)
-    do(pid, id)
+    told = do(pid, id)
     engine.kick()
-    return {"ok": True}
+    return {"ok": True, "text": told if act == "rush" else ""}
 
 
 @web.post("/api/videos/{vid}/{action}", dependencies=OWNER)
 def video_action(vid: int, action: str):
+    told = ""
     if action == "approve":
         engine.resume_video(vid)
+    elif action == "rush":
+        told = engine.rush_video(vid)
     elif action == "cancel":
         engine.cancel_video(vid)
     elif action == "posted":
@@ -465,7 +468,7 @@ def video_action(vid: int, action: str):
     else:
         raise HTTPException(404)
     engine.kick()
-    return {"ok": True}
+    return {"ok": True, "text": told}
 
 
 class Ref(BaseModel):

@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS videos(
   format TEXT NOT NULL DEFAULT 'long', status TEXT NOT NULL DEFAULT 'planned',
   script TEXT, qa TEXT, error TEXT NOT NULL DEFAULT '', publish_at REAL, demo INTEGER NOT NULL DEFAULT 0,
   approved INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, channel_id INTEGER, project_id INTEGER,
-  tries INTEGER NOT NULL DEFAULT 0);          -- tries: số lần YouTool đã tự làm lại sau khi hỏng
+  tries INTEGER NOT NULL DEFAULT 0, rush REAL NOT NULL DEFAULT 0);          -- tries: số lần YouTool đã tự làm lại sau khi hỏng
 CREATE TABLE IF NOT EXISTS projects(       -- mỗi sản phẩm một dự án; project_id NULL ở bảng khác: nội dung chung của kênh
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, brief TEXT NOT NULL DEFAULT '', audience TEXT NOT NULL DEFAULT '', links TEXT NOT NULL DEFAULT '',
   channel_id INTEGER, settings TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'active', created REAL NOT NULL);  -- active | paused | closed
@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS phases(         -- status: todo | running | done | dr
 CREATE TABLE IF NOT EXISTS steps(          -- kind: video | ai (user: kế hoạch cũ, đã xong); status: todo | running | done | failed | dropped
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, phase_id INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
   format TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'todo', video_id INTEGER, result TEXT NOT NULL DEFAULT '', created REAL NOT NULL,
-  tries INTEGER NOT NULL DEFAULT 0);
+  tries INTEGER NOT NULL DEFAULT 0, rush REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS outputs(
   id INTEGER PRIMARY KEY, video_id INTEGER NOT NULL, language TEXT NOT NULL,
   kind TEXT NOT NULL,                       -- main | channel | dub
@@ -91,7 +91,7 @@ _migrating = threading.Lock()
 def _migrate(c: sqlite3.Connection) -> None:
     """Bring a database from before channels had campaigns of their own up to date."""
     cols = lambda t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")}
-    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat") and "extra" in cols("chat") and "handle" in cols("channels") and "rig" in cols("files") and "account" in cols("usage") and "tries" in cols("steps"):
+    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat") and "extra" in cols("chat") and "handle" in cols("channels") and "rig" in cols("files") and "account" in cols("usage") and "tries" in cols("steps") and "rush" in cols("steps"):
         return
     c.execute("BEGIN IMMEDIATE")
     try:
@@ -107,6 +107,8 @@ def _migrate(c: sqlite3.Connection) -> None:
         for t in ("videos", "steps"):
             if "tries" not in cols(t):
                 c.execute(f"ALTER TABLE {t} ADD COLUMN tries INTEGER NOT NULL DEFAULT 0")
+            if "rush" not in cols(t):
+                c.execute(f"ALTER TABLE {t} ADD COLUMN rush REAL NOT NULL DEFAULT 0")  # lúc chủ kênh bảo làm ngay, 0 là không
         if "account" not in cols("usage"):
             c.execute("ALTER TABLE usage ADD COLUMN account INTEGER")
         if "rig" not in cols("files"):
@@ -184,6 +186,12 @@ def enqueue(kind: str, ref: int | None = None, run_at: float | None = None) -> i
         return None
     now = time.time()
     return run("INSERT INTO jobs(kind,ref,run_at,created,updated) VALUES(?,?,?,?,?)", kind, ref, run_at or now, now, now)
+
+
+def hurry(kind: str, ref: int) -> None:
+    """Queue a job ahead of everything else, or move it there when it already waits."""
+    if not run("UPDATE jobs SET run_at=1, error='' WHERE kind=? AND ref=? AND status='queued'", kind, ref):
+        enqueue(kind, ref, 1)
 
 
 def loads(s, default=None):

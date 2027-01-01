@@ -1,5 +1,6 @@
 """The 24/7 operator: turns goals into campaigns, videos, uploads and a daily report."""
 import json
+import re
 import shutil
 import threading
 import time
@@ -328,7 +329,7 @@ def next_slot(ch) -> float:
 
 def add_video(title, angle, fmt, demo, ch) -> int:
     c = campaign(ch)
-    return db.insert("videos", channel_id=key(ch), project_id=pkey(ch), campaign_id=c and c["id"], title=title[:200], angle=angle[:2000], format=fmt, publish_at=next_slot(ch), demo=int(demo))
+    return db.insert("videos", channel_id=key(ch), project_id=pkey(ch), campaign_id=c and c["id"], title=title[:200], angle=angle[:6000], format=fmt, publish_at=next_slot(ch), demo=int(demo))
 
 
 def job_ideas(cid):
@@ -380,6 +381,8 @@ def script_prompt(v) -> str:
     if gen.provider():
         vis.append(f"model3d (một vật thể 3D chi tiết do AI tạo, xoay trên bục, tối đa {config.get('ai_models_per_video')} cảnh; mô tả đúng một vật, không bối cảnh)")
     size = "4-7 cảnh, tổng lời đọc 90-130 từ, dưới 50 giây" if v["format"] == "short" else "12-22 cảnh, tổng lời đọc 700-1100 từ"
+    if v["format"] == "long" and (n := minutes(v["angle"])):
+        size = f"khoảng {n} phút, {max(4, n * 3)}-{max(6, n * 4)} cảnh, tổng lời đọc {n * 140}-{n * 160} từ. Đây là độ dài chủ kênh yêu cầu"
     own = ("\n" + ABOUT + ("Ảnh AI và cảnh 3D chỉ để minh họa ý, không được giới thiệu như hình thật của sản phẩm. " if real else
                            "Chưa có ảnh hay clip thật của sản phẩm, đừng tả hình như thể đang chiếu sản phẩm. ")
            + "Kết bằng một lời mời ngắn, mô tả video có các liên kết của dự án.\n" + data({"du_an": its})) if p else ""
@@ -440,18 +443,68 @@ def job_script(vid):
     save_script(vid, s, r)
 
 
+LONG = re.compile(r"(mục tiêu|tối thiểu|ít nhất|khoảng|tầm|cỡ|chừng|dài|thời lượng|dưới|tối đa|phim|video|kịch bản|bản|tập)[^.\n\d]{0,25}?(?:tập \d+[^.\n\d]{0,25}?)?(\d{1,2})(?:\s*(?:-|–|đến|tới)\s*(\d{1,2}))?\s*(?:phút|phut|minutes?|mins?)\b(?! (?:đầu|cuối|trước|sau|nữa))")
+
+
+def minutes(text: str) -> int:
+    """The length asked for in words: "tối thiểu 15 phút, mục tiêu 17-20 phút" -> 18. A stated target wins over a minimum, and the newest over older ones. 0: nothing said."""
+    found = [(w, (int(a) + int(b or a)) // 2) for w, a, b in LONG.findall(text.lower())]
+    aim = [n for w, n in found if w == "mục tiêu"]
+    return max(1, min(30, aim[-1] if aim else found[-1][1])) if found else 0
+
+
+PART = 5  # phút mỗi phần khi viết phim dài
+
+
+def long_story(v, p, base: str, n: int, issues=(), before=None) -> dict:
+    """A film longer than one answer can hold: an outline first, then part by part, each knowing what came before."""
+    parts = -(-n // PART)
+    words, shots = n * 140 // parts, n * 5 // parts
+    plan = ai.ask(acting.Beats, rules(p), base + f"\nPhim dài {n} phút nên viết thành {parts} phần liền mạch. Bây giờ chỉ lập dàn ý: đúng {parts} phần, mỗi phần 80-150 từ nêu chuyện gì xảy ra, ở đâu, ai làm gì, kết phần ra sao. "
+                  "Căng thẳng tăng dần, cao trào ở phần áp chót, phần cuối giải quyết. Ghi luôn 2-5 nhân vật và 2-5 bối cảnh dùng chung cho cả phim.\n" + (data({"loi_can_sua": list(issues)}) if issues else ""), "dàn ý phim dài")
+    out = None
+    for i, beat in enumerate(plan.parts[:parts], 1):
+        part = ai.ask(acting.Story, rules(p), base + f"\nĐây là phần {i}/{len(plan.parts[:parts])} của phim dài {n} phút. Viết riêng phần này: {shots - 3}-{min(30, shots + 3)} cảnh, tổng lời nói khoảng {words} từ. "
+                      "roles và places dùng đúng tên, đúng mã như đã cho. " + ("Không mời xem hay kết phim ở phần này. " if i < parts else "Đây là phần kết. ") + "Nối tiếp phần trước, không kể lại.\n"
+                      + data({"dan_y": plan.model_dump(), "phan_can_viet": beat, **({"nhan_vat_va_boi_canh": {k: out[k] for k in ("roles", "places")}, "cac_phan_truoc": [f"{s['speaker'] or 'Người kể'}: {s['narration']}" for s in out["shots"]]} if out else {}),
+                              **({"ban_truoc_cua_phan_nay": before[i - 1]} if before and i <= len(before) else {}), **({"loi_can_sua": list(issues)} if issues else {})}), f"truyện 3D, phần {i}/{parts}").model_dump()
+        if out:
+            for k in ("roles", "places"):  # tên trùng thì giữ bản đã dùng ở phần đầu
+                out[k] += [x for x in part[k] if x["name"] not in {y["name"] for y in out[k]}]
+            out["shots"] += part["shots"]
+        else:
+            out = part
+    return {**out, **{k: getattr(plan, k) for k in ("title", "description", "tags", "thumbnail_text")}}
+
+
+def edit_long(p, base: str, old: dict) -> dict:
+    """Change a long film thirty shots at a time, so no answer has to carry the whole of it."""
+    shots = []
+    for i in range(0, len(old["shots"]), 25):
+        part = ai.ask(acting.Story, rules(p), base + f"\nPhim dài nên sửa từng đoạn. Đây là cảnh {i + 1} tới {min(i + 25, len(old['shots']))} trên {len(old['shots'])}. Chỉ trả về các cảnh của đoạn này, cảnh không bị yêu cầu đổi thì giữ nguyên từng chữ.\n"
+                      + data({**old, "shots": old["shots"][i:i + 25]}), "sửa truyện 3D").model_dump()
+        shots += part["shots"]
+        old = {**part, "shots": old["shots"], **{k: old[k] + [x for x in part[k] if x["name"] not in {y["name"] for y in old[k]}] for k in ("roles", "places")}}
+    return {**old, "shots": shots}
+
+
 def write_story(v, p, want="", old=None) -> tuple:
     """A short film for the project's own characters, checked like any other script. Their bodies are read here, so rendering needs no AI."""
     past = performance(desk_of(v), 10)
-    base = acting.prompt(v, p, main_lang(desk_of(v))) + ("\nRút kinh nghiệm từ các video trước. " + LEARN + data({"ket_qua": past}) if past else "")
+    n = (minutes(want) or minutes(v["angle"])) if v["format"] == "long" else 0
+    if old and minutes(want) > 6 and len(old["shots"]) < minutes(want) * 3:  # muốn dài hẳn ra thì phải viết lại
+        old = None
+    base = acting.prompt(v, p, main_lang(desk_of(v)), n) + ("\nRút kinh nghiệm từ các video trước. " + LEARN + data({"ket_qua": past}) if past else "")
+    big = old and len(old["shots"]) > 40
     if old:
-        base += f"\nĐây là truyện hiện có. Sửa theo yêu cầu của chủ kênh: {want}\nYêu cầu về độ dài được ưu tiên. Giữ nguyên từng chữ những cảnh không bị yêu cầu đổi.\n" + data(old)
+        base += f"\nĐây là truyện hiện có. Sửa theo yêu cầu của chủ kênh: {want}\nYêu cầu về độ dài được ưu tiên. Giữ nguyên từng chữ những cảnh không bị yêu cầu đổi.\n" + ("" if big else data(old))
     elif want:
         base += f"\nYêu cầu của chủ kênh, phải theo: {want}\n"
-    s = acting.script(ai.ask(acting.Story, rules(p), base, "truyện 3D").model_dump(), p["id"])
+    s = acting.script(edit_long(p, base, old) if big else long_story(v, p, base, n) if n > 6 and not old else ai.ask(acting.Story, rules(p), base, "truyện 3D").model_dump(), p["id"])
     r = review(v, s)
     if not r.ok and not old:
-        s = acting.script(ai.ask(acting.Story, rules(p), base + "\nBản trước bị trả lại, hãy viết lại và sửa hết các lỗi:\n" + data({"ban_truoc": s["story"], "loi": r.issues}), "sửa truyện 3D").model_dump(), p["id"])
+        k = max(1, len(s["story"]["shots"]) * PART // max(n, 1))
+        s = acting.script(long_story(v, p, base, n, r.issues, [s["story"]["shots"][i:i + k] for i in range(0, len(s["story"]["shots"]), k)]) if n > 6 else ai.ask(acting.Story, rules(p), base + "\nBản trước bị trả lại, hãy viết lại và sửa hết các lỗi:\n" + data({"ban_truoc": s["story"], "loi": r.issues}), "sửa truyện 3D").model_dump(), p["id"])
         r = review(v, s)
     for n in {a["model"] for c in s["scenes"] for a in c["act"]["cast"]}:
         try:
@@ -473,7 +526,7 @@ def save_script(vid, s: dict, r: Review | None):
         db.log(f"Giữ lại video #{vid} vì chưa đạt kiểm duyệt: {'; '.join(r.issues)[:300]}", "warn")
     else:
         db.log(f"Kịch bản xong: {s['title']}")
-        db.enqueue("render", vid)
+        db.hurry("render", vid) if db.one("SELECT rush FROM videos WHERE id=?", vid)["rush"] else db.enqueue("render", vid)
 
 
 def apply_translation(main: dict, t: Translation) -> dict:
@@ -772,6 +825,45 @@ def job_cleanup(_):
 JOBS = {k[4:]: f for k, f in list(globals().items()) if k.startswith("job_")}
 
 
+AHEAD = ("planned", "needs_script", "needs_translation", "scripted", "failed", "held")  # video chưa làm xong
+
+
+def soon(ch) -> str:
+    """When something the owner wants now really starts."""
+    if config.get("paused"):
+        return "sẽ làm trước tiên khi bạn bấm Bắt đầu chạy, vì YouTool đang tạm dừng"
+    if proj(ch) and proj(ch)["status"] == "paused":
+        return "sẽ làm trước tiên khi bạn bật lại dự án, vì dự án đang tạm dừng"
+    if full := ai.blocked():
+        return f"được xếp lên đầu. {full[0]}" + (f", tự chạy lúc {datetime.fromtimestamp(full[1], config.tz()):%H:%M %d/%m}" if full[1] else "")
+    return "được làm ngay bây giờ, trước các việc khác"
+
+
+def rush_video(vid) -> str:
+    """The owner wants this video made now. Only the making moves: when it is posted, and whether, stays as it was."""
+    v = db.one("SELECT * FROM videos WHERE id=?", vid)
+    if not v or v["status"] not in AHEAD:
+        raise ValueError("Video này đã làm xong, đang chờ giờ đăng hoặc chờ duyệt" if v and v["status"] == "ready" else "Video này không còn để làm")
+    d = desk_of(v)
+    if config.get("ai_provider") in ("none", "mcp", "demo") and not v["script"]:
+        raise ValueError("Hãy chọn một bộ não AI ở trang Cài đặt trước")
+    if v["status"] in ("failed", "held"):
+        if activity._posting(vid):
+            raise ValueError("Video này có thể đã đăng dở. Hãy mở video để kiểm tra trước, làm lại có thể bị đăng hai lần")
+        again = v["script"] and (v["status"] == "failed" or db.one("SELECT 1 FROM outputs WHERE video_id=?", vid))  # chưa đạt kiểm duyệt thì viết mới
+        db.run("DELETE FROM jobs WHERE status='failed' AND kind IN('script','render') AND ref=?", vid)
+        v["status"] = "scripted" if again else "planned"
+        db.update("videos", vid, status=v["status"], error="", tries=0)
+    db.update("videos", vid, rush=time.time())
+    if v["status"] in ("planned", "needs_script") and acting.style(d.project) == "story_wait":
+        return f"Video #{vid} được xếp lên đầu, bắt đầu ngay khi AI nhận ra nhân vật 3D của dự án"
+    db.hurry("script" if v["status"] in ("planned", "needs_script") else "render", vid)
+    for j in db.q("SELECT id FROM jobs WHERE status='running' AND kind IN('folder_scan','folder_look')"):  # việc đọc nền nhường chỗ
+        if j["id"] in activity.live:
+            activity.live[j["id"]]["stop"] = True
+    return f"Video #{vid} {soon(d)}. Giờ đăng giữ nguyên"
+
+
 def resume_video(vid) -> str:
     """Owner says go ahead: continue a held, failed or waiting video from the furthest finished step."""
     v = db.one("SELECT * FROM videos WHERE id=?", vid)
@@ -886,8 +978,12 @@ def rewrite(vid, want: str) -> str:
     if not v["script"]:
         if v["status"] not in ("planned", "needs_script", "failed"):
             raise ValueError("Video này không sửa được nữa")
-        db.update("videos", vid, angle=f"{v['angle']}\nYêu cầu của chủ kênh: {want}"[:2000])
-        return f"Video #{vid} chưa có kịch bản, đã ghi yêu cầu để dùng khi viết"
+        ask = f"\nYêu cầu của chủ kênh: {want[:4000]}"
+        db.update("videos", vid, angle=v["angle"][:max(500, 6000 - len(ask))] + ask)
+        for j in db.q("SELECT id FROM jobs WHERE status='running' AND kind='script' AND ref=?", vid):  # đang viết theo ý cũ thì viết lại
+            if j["id"] in activity.live:
+                activity.live[j["id"]]["stop"] = True
+        return f"Đã ghi yêu cầu. {rush_video(vid)}"
     if v["status"] not in EDITABLE:
         raise ValueError("Video này không sửa được nữa")
     old = db.loads(v["script"])["main"]
@@ -1033,7 +1129,7 @@ def plan(ch, provider, now):
     if proj(ch):
         phases.advance(ch, provider)
     waiting = db.one("SELECT COUNT(*) n FROM videos WHERE status IN('ready','scripted') AND demo=0 AND " + mine(ch))["n"]
-    limit = 5 if ch else 2  # chưa có kênh thì không tiêu tiền dựng thêm
+    limit = activity.KEEP if ch else 2  # chưa có kênh thì không tiêu tiền dựng thêm
     if provider == "demo":
         v = db.one(f"SELECT id FROM videos WHERE demo=1 AND status='planned' AND {mine(ch)} ORDER BY id LIMIT 1")
         if v and not db.one("SELECT 1 FROM videos WHERE demo=1 AND campaign_id=? AND status!='planned'", c["id"] if c else 0):
@@ -1041,6 +1137,13 @@ def plan(ch, provider, now):
     elif provider != "none" and acting.style(ch.project) != "story_wait":  # phim 3D thì chờ AI nhận ra nhân vật
         for v in db.q(f"SELECT id FROM videos WHERE demo=0 AND status='planned' AND publish_at<? AND {mine(ch)} ORDER BY publish_at LIMIT ?", now + 72 * 3600, max(0, limit - waiting)):
             db.enqueue("script", v["id"])
+        for v in db.q(f"SELECT id FROM videos WHERE demo=0 AND status='planned' AND rush>0 AND {mine(ch)}"):
+            if not db.one("SELECT 1 FROM jobs WHERE kind='script' AND ref=? AND status IN('queued','running')", v["id"]):
+                db.hurry("script", v["id"])
+        # dự án đang rảnh mà còn việc thì làm tiếp, không đợi tới gần ngày đăng
+        if proj(ch) and provider != "mcp" and waiting < limit and not db.one(f"SELECT 1 FROM jobs WHERE kind IN('script','render') AND status IN('queued','running') AND ref IN(SELECT id FROM videos WHERE {mine(ch)})"):
+            if v := db.one(f"SELECT id FROM videos WHERE demo=0 AND status='planned' AND {mine(ch)} ORDER BY publish_at,id LIMIT 1"):
+                db.enqueue("script", v["id"])
 
 
 def post(ch, now):

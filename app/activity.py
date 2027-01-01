@@ -70,6 +70,7 @@ def _video(kind, ref) -> int | None:
     return ref if kind in ("script", "render") else None
 
 
+KEEP = 5  # số video làm sẵn chờ đăng của mỗi dự án, đủ rồi thì nghỉ
 AGAIN, TRIES = 6 * 3600, 3  # việc hỏng tự làm lại sau 6 giờ, tối đa 3 lần
 KEPT = ("script", "render", "publish")  # việc gắn với một video
 PLANNED = ("project_strategy", "project_plan", "strategy", "ideas", "stats", "report", "cleanup", "folder_scan", "folder_look")  # engine tự xếp lại khi còn cần
@@ -105,7 +106,7 @@ def revive(now: float):
         db.update("videos", v["id"], status=status, error="", tries=v["tries"] + 1)
         db.enqueue("render" if status == "scripted" else "script", v["id"])
         db.log(f"Tự làm lại video '{v['title']}', lần {v['tries'] + 1}")
-    for s in db.q("SELECT s.id,s.title,s.tries FROM steps s JOIN phases f ON f.id=s.phase_id WHERE s.kind='ai' AND s.status='failed' AND s.tries<? AND f.status IN('running','done')", TRIES):
+    for s in db.q("SELECT s.id,s.title,s.tries FROM steps s JOIN phases f ON f.id=s.phase_id WHERE s.kind='ai' AND s.status='failed' AND s.tries<? AND (f.status IN('running','done') OR s.rush>0)", TRIES):
         j = db.one("SELECT MAX(updated) t FROM jobs WHERE kind='project_step' AND ref=?", s["id"])
         if (j["t"] or 0) > now - AGAIN:
             continue
@@ -140,10 +141,25 @@ def hold(p) -> dict | None:
         return {"text": f"Chờ AI nhận ra nhân vật, đã xem {n['d'] or 0}/{n['n']} mô hình. " + (full[0] if full else "Đã dùng hết phần hạn mức API key dành cho việc đọc hôm nay"), "at": full[1] if full else ai.tomorrow()}
     if full:
         return {"text": full[0], "at": full[1]}
-    v = db.one("SELECT title,publish_at FROM videos WHERE project_id=? AND status='planned' AND demo=0 ORDER BY publish_at LIMIT 1", p["id"])
-    if v and v["publish_at"] and v["publish_at"] - 72 * 3600 > time.time():
-        return {"text": f"Video kế tiếp '{v['title']}' được viết trước giờ đăng 3 ngày", "at": v["publish_at"] - 72 * 3600}
+    made = db.q("SELECT title,publish_at,approved FROM videos WHERE project_id=? AND status='ready' AND demo=0 ORDER BY publish_at", p["id"])
+    if made and not db.one("SELECT 1 FROM videos WHERE project_id=? AND status='planned' AND demo=0 AND rush>0", p["id"]):
+        v, left = made[0], db.one("SELECT COUNT(*) n FROM videos WHERE project_id=? AND status='planned' AND demo=0", p["id"])["n"]
+        if left and len(made) < KEEP:
+            return None  # sẽ làm tiếp ngay ở lượt sau
+        if config.get("require_approval") and all(not x["approved"] for x in made):
+            return {"text": f"Đã làm xong {len(made)} video, chờ bạn duyệt để đăng" + (f". Còn {left} video sẽ làm tiếp khi có video được đăng, hoặc bấm Làm ngay" if left else ""), "at": None}
+        return {"text": f"Đã làm xong {len(made)} video, '{v['title']}' đăng trước" + (f". Còn {left} video sẽ làm tiếp sau đó, hoặc bấm Làm ngay" if left else ""), "at": v["publish_at"]}
     return None
+
+
+def _ahead(j) -> str:
+    """What a queued job that could start now is waiting for: the one before it in the same lane."""
+    lane = "=" if j["kind"] == "render" else "!="
+    r = db.one(f"SELECT kind,ref FROM jobs WHERE status='running' AND kind{lane}'render' ORDER BY updated LIMIT 1")
+    if not r:
+        return ""
+    p = db.one("SELECT name FROM projects WHERE id=?", project_of(r["kind"], r["ref"]))
+    return f"Chờ làm xong: {WORK.get(r['kind'], r['kind']).lower()} {_about(r['kind'], r['ref'])}".strip() + (f" (dự án {p['name']})" if p else "")
 
 
 def public() -> dict:
@@ -163,7 +179,7 @@ def public() -> dict:
         elif j["status"] == "queued":
             p["waiting"] += 1
             if not p["next"]:
-                p["next"] = {**x, "at": j["run_at"] if j["run_at"] > time.time() + 30 else None, "why": j["error"][:200]}
+                p["next"] = {**x, "at": j["run_at"] if j["run_at"] > time.time() + 30 else None, "why": j["error"][:200] or (_ahead(j) if j["run_at"] <= time.time() + 30 else "")}
         elif j["kind"] in PLANNED and j["updated"] < time.time() - AGAIN - 600:
             continue  # quá giờ mà không được xếp lại nghĩa là không còn cần
         elif j["kind"] not in KEPT and not db.one("SELECT 1 FROM jobs WHERE kind=? AND ref IS ? AND id>?", j["kind"], j["ref"], j["id"]):  # video hỏng được tính ở dưới
