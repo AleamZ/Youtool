@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS channels(
   language TEXT NOT NULL DEFAULT '', is_main INTEGER NOT NULL DEFAULT 0,
   token TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ok', created REAL NOT NULL,
   follows INTEGER,                          -- NULL: chiến dịch riêng; có số: đăng bản dịch của kênh đó
-  settings TEXT NOT NULL DEFAULT '{}');
+  settings TEXT NOT NULL DEFAULT '{}', handle TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS goals(
   id INTEGER PRIMARY KEY, text TEXT NOT NULL, metric TEXT NOT NULL DEFAULT '',
   target REAL, deadline TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active',
@@ -78,7 +78,7 @@ _migrating = threading.Lock()
 def _migrate(c: sqlite3.Connection) -> None:
     """Bring a database from before channels had campaigns of their own up to date."""
     cols = lambda t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")}
-    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat"):
+    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat") and "handle" in cols("channels"):
         return
     c.execute("BEGIN IMMEDIATE")
     try:
@@ -89,6 +89,8 @@ def _migrate(c: sqlite3.Connection) -> None:
                 c.execute(f"ALTER TABLE {t} ADD COLUMN project_id INTEGER")
         if "project_id" not in cols("chat"):
             c.execute("ALTER TABLE chat ADD COLUMN project_id INTEGER")
+        if "handle" not in cols("channels"):
+            c.execute("ALTER TABLE channels ADD COLUMN handle TEXT NOT NULL DEFAULT ''")
         if "follows" not in cols("channels"):
             c.execute("ALTER TABLE channels ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'")
             c.execute("ALTER TABLE channels ADD COLUMN follows INTEGER")

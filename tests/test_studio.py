@@ -1,9 +1,10 @@
 """Posting through a Chrome profile, against a small stand-in for YouTube Studio. The real Studio can differ."""
-import os, threading, time
+import io, os, threading, time
 from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from PIL import Image
 from playwright.sync_api import sync_playwright
 
 from conftest import Fake  # noqa: F401  (đặt biến môi trường trước khi nạp app)
@@ -213,13 +214,25 @@ def test_one_account_many_channels(chrome, monkeypatch):
 
 def test_channel_name(chrome, monkeypatch):
     cid = sign_in(); mode["late"] = 1
-    with studio.Browser("p1") as b: assert b.channels()[0]["title"] == "Hiện sau"
+    with studio.Browser("p1") as b: assert b.channels()[0]["title"] == "Hiện sau"  # trang công khai chưa đọc được
     db.update("channels", cid, title=UC)  # bản cũ lưu mã kênh làm tên
-    page = {"t": "<html>Trang xin đồng ý cookie</html>"}
-    monkeypatch.setattr(studio.httpx, "get", lambda *a, **k: SimpleNamespace(status_code=200, text=page["t"]))
-    studio.name_channels(); assert db.one("SELECT title t FROM channels")["t"] == UC
-    page["t"] = '<meta property="og:title" content="Bếp &amp; Nhà">'
-    studio.name_channels(); assert db.one("SELECT title t FROM channels")["t"] == "Bếp & Nhà"
+    other = youtube.register("UCkhac", "Kênh Chrome", "chrome:p1")["id"]  # Studio từng trả nhầm tên của kênh mở trước đó
+    buf = io.BytesIO(); Image.new("RGB", (900, 900), "red").save(buf, "JPEG"); png, asked = buf.getvalue(), []
+    page = lambda yt, name, img="https://yt3.googleusercontent.com/a=s900": (f'<meta property="og:title" content="{name}"><meta property="og:url" content="https://www.youtube.com/channel/{yt}">'
+                                f'<meta property="og:image" content="{img}">"vanityChannelUrl":"http://www.youtube.com/@b%E1%BA%BFp-{yt[-1]}"')
+    pages = {UC: "<html>Trang xin đồng ý cookie</html>", "UCkhac": page(UC, "Nhầm kênh")}
+    def get(url, **k):
+        asked.append(url); yt = url.rsplit("/", 1)[-1]
+        return SimpleNamespace(status_code=200, text=pages.get(yt, ""), content=png)
+    monkeypatch.setattr(studio.httpx, "get", get)
+    names = lambda: {c["id"]: c["title"] for c in db.q("SELECT id,title FROM channels")}
+    studio.name_channels(); assert names() == {cid: UC, other: "Kênh Chrome"}  # không chắc thì giữ nguyên
+    pages.update({UC: page(UC, "Bếp &amp; Nhà"), "UCkhac": page("UCkhac", "Game", "https://noi-khac.example/a.png")})
+    config.put("chrome_found", [{"yt_id": "UCkhac", "title": "Kênh Chrome", "label": "", "profile": "p1"}])
+    studio.name_channels(); assert names() == {cid: "Bếp & Nhà", other: "Game"} and studio.found()[0]["title"] == "Game"
+    assert db.one("SELECT handle h FROM channels WHERE id=?", cid)["h"] == "@bếp-" + UC[-1]
+    assert Image.open(studio.avatar_file(UC)).size == (176, 176) and not studio.avatar_file("UCkhac").exists() and not any("noi-khac" in u for u in asked)
+    with studio.Browser("p1") as b: assert b.channels()[0]["title"] == "Bếp & Nhà"  # mã kênh quyết định, không phải chữ trong Studio
 
 
 def test_numbers():

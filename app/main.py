@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import re
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -122,7 +123,7 @@ def state(channel: int = 0):
         v["outputs"] = [o for o in outs if o["video_id"] == v["id"]]
     goals = engine.goals(ch)
     return {"paused": config.get("paused"), "setup": tools.setup(bool(goals) or bool(db.one("SELECT 1 FROM goals g JOIN projects p ON p.id=g.project_id WHERE g.status='active' AND p.status='active'"))), "results": engine.performance(engine.everything(ch), 30), "projects": project.public(), "todo": engine.todos(), "channel": k, "goals": goals, "campaign": engine.campaign(ch), "videos": vids,
-            "chrome": studio.status, "found": [{k: f[k] for k in ("yt_id", "title", "label")} for f in studio.found()], "channels": db.q("SELECT id,title,yt_id,language,follows,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id"),
+            "chrome": studio.status, "found": [{k: f[k] for k in ("yt_id", "title", "label")} | {"handle": f.get("handle", ""), "avatar": studio.avatar_file(f["yt_id"]).exists()} for f in studio.found()], "channels": [{**c, "avatar": studio.avatar_file(c["yt_id"]).exists()} for c in db.q("SELECT id,title,yt_id,handle,language,follows,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id")],
             "stats": db.q(f"SELECT day,SUM(views) views,SUM(subscribers) subscribers,SUM(watch_hours) watch_hours,{engine.CTR} ctr FROM stats WHERE scope='channel' AND ref IN({engine.GROUP}) GROUP BY day ORDER BY day", k, k),
             "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),
             "events": db.q("SELECT ts,level,text FROM events ORDER BY id DESC LIMIT 80"), "reports": db.q("SELECT day,body FROM reports WHERE channel_id=? ORDER BY day DESC LIMIT 30", k or 0),
@@ -484,6 +485,14 @@ def yt_pick(b: Pick):
     studio.pick(b.yt_id)
     engine.kick()
     return {"ok": True}
+
+
+@web.get("/api/avatar/{yt_id}", dependencies=OWNER)
+def avatar(yt_id: str):
+    f = studio.avatar_file(yt_id) if re.fullmatch(r"UC[\w-]{1,40}", yt_id, re.A) else None
+    if not f or not f.exists():
+        raise HTTPException(404)
+    return FileResponse(f, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @web.post("/api/channels/{cid}/scan", dependencies=OWNER)

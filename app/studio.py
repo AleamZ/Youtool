@@ -5,6 +5,7 @@ folder. Nothing here types a password, answers a captcha or hides the automation
 work stops and the owner is told. All selectors live in S, so a change in Studio is fixed in one place.
 """
 import html
+import io
 import os
 import re
 import shutil
@@ -14,9 +15,10 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx
+from PIL import Image
 
 from . import config, db, youtube
 from .youtube import Held, NeedLogin, QuotaWait, YTError
@@ -160,6 +162,7 @@ def remember(name: str, got: list[dict]) -> None:
         set_status("ok", f"Đã kết nối kênh {got[0]['title']}" if linked else f"Tìm thấy kênh {got[0]['title']}")
     else:
         set_status("ok", f"Tìm thấy {len(got)} kênh trong tài khoản này. Chọn kênh bạn muốn giao cho AI.")
+    threading.Thread(target=name_channels, daemon=True).start()  # tên, @ và ảnh của các kênh vừa thấy
     from . import engine
     engine.kick()
 
@@ -207,22 +210,54 @@ def _spare() -> list[str]:
     return sorted(d.name for d in root.iterdir() if d.is_dir() and d.name not in used) if root.exists() else []
 
 
-def public_name(yt_id: str) -> str:
-    """The name on the channel's public page, which needs no sign-in. '' when it can't be read."""
+def avatar_file(yt_id: str) -> Path:
+    return db.DATA / "avatars" / f"{yt_id}.img"
+
+
+def public_page(yt_id: str) -> dict:
+    """Name, handle and picture address on the channel's own public page, which needs no sign-in. {} when it can't be read.
+    The page is asked for by channel id, so unlike the name shown in Studio it can't belong to the channel that was open before."""
     try:
-        r = httpx.get(f"{YOUTUBE}/channel/{yt_id}", timeout=20, follow_redirects=True)
+        r = httpx.get(f"{YOUTUBE}/channel/{yt_id}", timeout=20, follow_redirects=True, headers={"Accept-Language": "vi,en;q=0.8"})
     except httpx.HTTPError:
-        return ""
-    m = re.search(r'<meta property="og:title" content="([^"]+)"', r.text) if r.status_code == 200 else None
-    return html.unescape(m[1]).strip() if m else ""
+        return {}
+    meta = {k: html.unescape(v).strip() for k, v in re.findall(r'<meta property="og:(title|image|url)" content="([^"]+)"', r.text)} if r.status_code == 200 else {}
+    about = meta.get("url") or next(iter(re.findall(r'<link rel="canonical" href="([^"]+)"', r.text)), "")
+    if not meta.get("title") or yt_id not in about:
+        return {}
+    h = re.search(r'"(?:vanityChannelUrl|canonicalBaseUrl)":"[^"]*?/(@[^"/?]+)"', r.text)
+    return {"title": meta["title"], "handle": unquote(h[1]) if h else "", "image": meta.get("image", "")}
+
+
+def save_avatar(yt_id: str, url: str) -> None:
+    """Keep a copy, so the dashboard never loads anything from outside."""
+    u = urlparse(url)
+    if u.scheme != "https" or not re.search(r"(^|\.)(googleusercontent|ggpht)\.com$", u.hostname or ""):
+        return
+    try:
+        r = httpx.get(url, timeout=20)
+        if r.status_code != 200 or len(r.content) > 5 << 20:
+            return
+        im = Image.open(io.BytesIO(r.content)).convert("RGB")
+        im.thumbnail((176, 176))
+    except (httpx.HTTPError, OSError, ValueError, Image.DecompressionBombError):
+        return  # giữ ảnh cũ
+    f = avatar_file(yt_id)
+    f.parent.mkdir(exist_ok=True)
+    im.save(f.with_suffix(".tmp"), "PNG")
+    f.with_suffix(".tmp").replace(f)
 
 
 def name_channels() -> None:
-    """Replace a channel id that was saved as the name because Studio had not shown the name yet."""
-    for c in db.q("SELECT id,yt_id FROM channels WHERE title=yt_id"):
-        if n := public_name(c["yt_id"]):
-            db.update("channels", c["id"], title=n)
-            config.put("chrome_found", [{**f, "title": n} if f["yt_id"] == c["yt_id"] else f for f in found()])
+    """Match every known channel id with its real name, handle and picture."""
+    seen = {}
+    for yt_id in dict.fromkeys([c["yt_id"] for c in db.q("SELECT yt_id FROM channels ORDER BY id")] + [f["yt_id"] for f in found()]):
+        if p := public_page(yt_id):
+            seen[yt_id] = p
+            db.run("UPDATE channels SET title=?,handle=? WHERE yt_id=?", p["title"], p["handle"], yt_id)
+            save_avatar(yt_id, p["image"])
+    if seen:
+        config.put("chrome_found", [{**f, **{k: seen[f["yt_id"]][k] for k in ("title", "handle")}} if f["yt_id"] in seen else f for f in found()])
 
 
 class Browser:
@@ -291,11 +326,13 @@ class Browser:
 
 
     def title(self, yt_id: str) -> str:
-        """Studio changes its address before it shows the name, so wait for the name."""
+        """The public page decides. Studio changes its address before it shows the name, so its own name is only the second choice."""
+        if p := public_page(yt_id):
+            return p["title"]
         end = time.time() + STEP / 4
         while not (n := self.text(S["channel_name"])) and time.time() < end:
             self.page.wait_for_timeout(300)
-        return n or public_name(yt_id) or yt_id
+        return n or yt_id
 
     def switcher(self) -> list[str]:
         """YouTube's own list of the account's channels, one text per channel."""
