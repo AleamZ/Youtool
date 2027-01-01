@@ -5,14 +5,15 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
-from . import ai, config, db, studio
+from . import ai, config, db, media, studio, unity
 from .youtube import YTError
 
 WINDOWS = os.name == "nt"
-PACKAGES = {"ffmpeg": "Gyan.FFmpeg", "chrome": "Google.Chrome", "blender": "BlenderFoundation.Blender"}  # mã gói trong winget
-state = {"tool": "", "error": ""}
+PACKAGES = {"ffmpeg": "Gyan.FFmpeg", "chrome": "Google.Chrome", "blender": "BlenderFoundation.Blender", "unity": "Unity.UnityHub"}  # mã gói trong winget
+state = {"tool": "", "error": "", "unity": ""}
 
 
 def refresh_path() -> None:
@@ -39,7 +40,7 @@ def have() -> dict:
         chrome = bool(studio.find_chrome())
     except YTError:
         chrome = False
-    return {"ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")), "chrome": chrome, "blender": bool(shutil.which("blender"))}
+    return {"ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")), "chrome": chrome, "blender": bool(shutil.which("blender")), "unity": bool(unity.find()), "unityhub": WINDOWS and Path(os.path.expandvars(r"%ProgramFiles%\Unity Hub\Unity Hub.exe")).exists()}
 
 
 def install(tool: str) -> None:
@@ -59,12 +60,37 @@ def install(tool: str) -> None:
                                 "--accept-package-agreements", "--accept-source-agreements"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                                timeout=3600, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             refresh_path()
-            if not have()[tool]:  # mã lỗi của winget không đáng tin bằng việc công cụ đã có hay chưa
+            if not have()[{"unity": "unityhub"}.get(tool, tool)]:  # mã lỗi của winget không đáng tin bằng việc công cụ đã có hay chưa
                 err = (p.stdout.strip().splitlines() or [f"mã lỗi {p.returncode}"])[-1][:300]
         except (OSError, subprocess.TimeoutExpired) as e:
             err = type(e).__name__
         db.log(f"Cài {tool} không được: {err}" if err else f"Đã cài {tool}", "error" if err else "info")
         state.update(tool="", error=err and f"Cài {tool} không được: {err}")
+    threading.Thread(target=go, daemon=True).start()
+
+
+def try_unity() -> None:
+    """Render one small shot for real: the only honest way to know the licence and the graphics card work."""
+    if not unity.find():
+        raise ValueError("Chưa thấy Unity Editor. Hãy cài một bản trong Unity Hub rồi bấm Kiểm tra lại.")
+    if state["tool"]:
+        raise ValueError("Đang bận việc khác, hãy đợi xong")
+    state.update(tool="unity-test", error="", unity="")
+
+    def go():
+        t, err = time.time(), ""
+        ob = [{"shape": s, "color": c, "x": x, "y": 0, "z": 1, "size": 1, "motion": m} for s, c, x, m in (("torus", "orange", -2.6, "grow"), ("sphere", "blue", 0, "bounce"), ("cube", "green", 2.6, "spin"))]
+        try:
+            unity.last.update(error="", at=0.0)
+            spec = media.unity_spec("shot", (1280, 720), media.PALETTES[0], 4, ob)
+            media._cache("unity", spec).unlink(missing_ok=True)
+            media.unity_clips([spec])
+            shutil.copyfile(media._cache("unity", spec), db.DATA / "unity" / "test.mp4")
+        except Exception as e:
+            err = str(e) or type(e).__name__
+        text = f"Unity chưa dựng được: {err}" if err else f"Unity dựng được, mất {time.time() - t:.0f} giây"
+        db.log(text, "error" if err else "info")
+        state.update(tool="", error=err and text, unity="" if err else text)
     threading.Thread(target=go, daemon=True).start()
 
 
@@ -115,7 +141,7 @@ def voice_mark() -> str:
 
 def setup(goals: bool) -> dict:
     p, t = config.get("ai_provider"), have()
-    return {"windows": WINDOWS, "tools": t, "installing": state["tool"], "error": state["error"], "done": {
+    return {"windows": WINDOWS, "tools": t, "installing": state["tool"], "error": state["error"], "unity": state["unity"], "unity_version": unity.version(unity.find()) if t.get("unity") else "", "done": {
         "may": t["ffmpeg"] and t["chrome"],
         "ai": p in ("mcp", "demo") or p != "none" and config.get("ai_ok") == ai_mark(),
         "giong": config.get("elevenlabs_key") != "" and config.get("voice_ok") == voice_mark(),

@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 from pydantic import ValidationError
 
-from . import ai, config, db, media, studio, voice, youtube
+from . import ai, config, db, media, studio, unity, voice, youtube
 from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
 
 LIVE = "('planned','needs_script','needs_translation','scripted','ready')"  # video còn trên đường tới kênh
@@ -198,11 +198,15 @@ def job_ideas(cid):
     db.log(f"Đã thêm {min(n, len(r.ideas))} ý tưởng video{at(ch)}")
 
 
+def max_3d() -> int:
+    return 8 if unity.chosen() else 3  # Unity dựng bằng card đồ họa nên nhanh hơn nhiều
+
+
 def script_prompt(v) -> str:
     lang, ln = main_lang(channel(v["channel_id"])), config.LANGS
     vis = ["title (chữ lớn, dùng cho mở đầu)", "points (2-4 ý)", "stat (một con số lớn)", "bars (biểu đồ cột)", "quote"]
     if config.get("use_blender"):
-        vis.append("blender (cảnh 3D từ khối cơ bản; mặt đất z=0, vật chính quanh gốc tọa độ, tối đa 3 cảnh mỗi video, dùng khi hình khối thật sự giúp hiểu)")
+        vis.append(f"blender (cảnh 3D từ khối cơ bản; mặt đất z=0, vật chính quanh gốc tọa độ, tối đa {max_3d()} cảnh mỗi video, dùng khi hình khối thật sự giúp hiểu)")
     if config.get("use_ai_video"):
         vis.append(f"ai_video (clip AI, tối đa {config.get('ai_clips_per_video')} cảnh, không có người thật hay thương hiệu)")
     size = "4-7 cảnh, tổng lời đọc 90-130 từ, dưới 50 giây" if v["format"] == "short" else "12-22 cảnh, tổng lời đọc 700-1100 từ"
@@ -213,7 +217,7 @@ def script_prompt(v) -> str:
 
 def normalize(s: dict) -> dict:
     """Keep expensive shots inside the limits, whatever the script asks for."""
-    left = {"blender": 3 if config.get("use_blender") else 0, "ai_video": config.get("ai_clips_per_video") if config.get("use_ai_video") else 0}
+    left = {"blender": max_3d() if config.get("use_blender") else 0, "ai_video": config.get("ai_clips_per_video") if config.get("use_ai_video") else 0}
     for sc in s["scenes"]:
         if sc["visual"] in left:
             if left[sc["visual"]] <= 0:

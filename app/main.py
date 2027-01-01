@@ -275,8 +275,21 @@ def ai_login(which: str):
 
 @web.post("/api/tools/{tool}", dependencies=OWNER)
 def tool_install(tool: str):
-    tools.install(tool) if tool != "check" else tools.refresh_path()
+    if tool == "check":
+        tools.refresh_path()
+    elif tool == "unity-test":
+        tools.try_unity()
+    else:
+        tools.install(tool)
     return {"ok": True}
+
+
+@web.get("/api/unity/test", dependencies=OWNER)
+def unity_test_clip():
+    f = db.DATA / "unity" / "test.mp4"
+    if not f.exists():
+        raise HTTPException(404)
+    return FileResponse(f, headers={"Cache-Control": "no-cache"})
 
 
 @web.post("/api/voices/test", dependencies=OWNER)

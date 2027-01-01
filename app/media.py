@@ -15,7 +15,7 @@ import httpx
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
-from . import ai, config, db, voice
+from . import ai, config, db, unity, voice
 
 FPS = 30
 FAL = os.environ.get("YOUTOOL_FAL_API", "https://queue.fal.run")
@@ -203,6 +203,46 @@ def _cache(kind, spec) -> Path:
     return p / f"{kind}-{hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:20]}.mp4"
 
 
+def unity_spec(kind, size, pal, seconds, objects=()) -> dict:
+    n = PALETTES.index(pal) if pal in PALETTES else 0
+    return {"v": 1, "kind": kind, "width": size[0], "height": size[1], "fps": FPS, "frames": seconds * FPS, "seed": n + 1,
+            "dark": pal[0], "mid": pal[1], "accent": pal[2], "objects": [dict(o) for o in objects][:8]}
+
+
+def unity_shot(sc, size, pal) -> dict:
+    return unity_spec("shot", size, pal, 6, sc["objects"])
+
+
+def unity_clips(specs: list[dict]) -> None:
+    """Render what is not in the cache yet. One Unity start serves them all, since starting it is the slow part."""
+    todo = {out: s for s in specs if not (out := _cache("unity", s)).exists()}
+    if not todo:
+        return
+    unity.render([{**s, "folder": str(out.with_suffix("").resolve())} for out, s in todo.items()])
+    for out, s in todo.items():
+        tmp, work = out.with_suffix(".part.mp4"), out.with_suffix("")
+        ff("-framerate", s["fps"], "-i", work / "f_%04d.jpg", "-c:v", "libx264", "-crf", 15, "-preset", "fast", "-pix_fmt", "yuv420p", tmp)
+        tmp.replace(out)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def unity_prepare(script, size, pal) -> bool:
+    """Render every 3D shot of a video plus its moving background before the scenes are put together."""
+    if not unity.chosen():
+        return False
+    try:
+        unity_clips([unity_spec("backdrop", size, pal, 10)] + [unity_shot(s, size, pal) for s in script["scenes"] if s["visual"] == "blender"])
+        return True
+    except (unity.UnityError, RenderError, OSError) as e:
+        db.log(f"Không dựng được bằng Unity, chuyển sang cách khác: {e}", "warn")
+        return False
+
+
+def unity_cached(sc, size, pal) -> Path | None:
+    out = _cache("unity", unity_shot(sc, size, pal) if sc["visual"] == "blender" else unity_spec("backdrop", size, pal, 10))
+    return out if out.exists() else None
+
+
 def blender_clip(sc, size, pal) -> Path:
     """A seamless 4-second 3D loop. Cached, so every language version shares it."""
     q = float(os.environ.get("YOUTOOL_BLENDER_QUALITY", "1"))
@@ -281,24 +321,26 @@ def ai_clip(sc, size, dur) -> Path:
 
 
 # ---- ghép video -----------------------------------------------------------
-def render_scene(sc, audio, caps, size, lang, pal, out: Path):
+def render_scene(sc, audio, caps, size, lang, pal, out: Path, in_unity=False):
     if out.exists():
         return
     W, H = size
     dur = voice.duration(audio) + .35
-    clip, sc = None, dict(sc)
+    clip, back, sc = None, None, dict(sc)
     try:
         if sc["visual"] == "blender" and config.get("use_blender"):
-            clip = blender_clip(sc, size, pal)
+            clip = in_unity and unity_cached(sc, size, pal) or blender_clip(sc, size, pal)
         elif sc["visual"] == "ai_video" and config.get("use_ai_video"):
             clip = ai_clip(sc, size, dur)
     except (RenderError, httpx.HTTPError, subprocess.TimeoutExpired, ValueError, KeyError) as e:
         db.log(f"Dùng cảnh chữ thay cho {sc['visual']}: {e}", "warn")
     if not clip and sc["visual"] in ("blender", "ai_video"):
         sc["visual"] = "title"
+    if in_unity and not clip:
+        back = unity_cached({"visual": ""}, size, pal)  # cảnh chữ và biểu đồ nằm trên nền động
     out.with_suffix(".clip").write_text(str(clip or ""), encoding="utf-8")
-    if clip:
-        bg = ["-stream_loop", "-1", "-i", clip]
+    if clip or back:
+        bg = ["-stream_loop", "-1", "-i", clip or back]
         base = f"[0:v]fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},setsar=1[b]"
     else:
         c0, c1 = pal[0].replace("#", "0x"), pal[1].replace("#", "0x")
@@ -344,10 +386,11 @@ def build(script, lang, fmt, seed, work: Path) -> dict:
     size = (1080, 1920) if fmt == "short" else (1920, 1080)
     pal = PALETTES[seed % len(PALETTES)]
     clips = narrate(script, lang, work)
+    in_unity = unity_prepare(script, size, pal)
     chunks, at = [], 0.0
     for i, (sc, (aud, caps)) in enumerate(zip(script["scenes"], clips)):
         seg = work / f"s{i:02}.mkv"
-        render_scene(sc, aud, caps, size, lang, pal, seg)
+        render_scene(sc, aud, caps, size, lang, pal, seg, in_unity)
         chunks += [(at + a, at + b, x) for a, b, x in caps]
         at += voice.duration(seg)
     lst = work / "list.txt"
