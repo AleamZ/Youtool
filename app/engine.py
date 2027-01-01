@@ -1019,7 +1019,7 @@ def plan(ch, provider, now):
         v = db.one(f"SELECT id FROM videos WHERE demo=1 AND status='planned' AND {mine(ch)} ORDER BY id LIMIT 1")
         if v and not db.one("SELECT 1 FROM videos WHERE demo=1 AND campaign_id=? AND status!='planned'", c["id"] if c else 0):
             db.enqueue("script", v["id"])
-    elif provider != "none":
+    elif provider != "none" and acting.style(ch.project) != "story_wait":  # phim 3D thì chờ AI nhận ra nhân vật
         for v in db.q(f"SELECT id FROM videos WHERE demo=0 AND status='planned' AND publish_at<? AND {mine(ch)} ORDER BY publish_at LIMIT ?", now + 72 * 3600, max(0, limit - waiting)):
             db.enqueue("script", v["id"])
 

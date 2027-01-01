@@ -79,7 +79,7 @@ Shader "YouTool/Toon"
                 float curve = lerp(.16, .5, saturate(_Talk.w)) - .75 * saturate(-_Talk.w);  // khoé miệng nhếch lên hay trễ xuống
                 float mid = d.y - curve * (x2 - .45) * (1 - .5 * round01);
                 float H = open * lerp(1.05, 1.25, round01), arc = sqrt(1 - x2);
-                float up = H * lerp(.16, .5, round01) * arc, low = -H * .85 * arc;
+                float up = H * lerp(.2, .55, smoothstep(0, .6, round01)) * arc, low = -H * .85 * arc;
                 float aa = max(fwidth(d.y), .02);
                 float cover = (1 - smoothstep(1.15, 1.6, length(float2(d.x / 1.05, (d.y + .25 * H) / (.75 + .5 * H))))) * _Talk.x;
                 float3 o = lerp(c, _Skin.rgb, cover);

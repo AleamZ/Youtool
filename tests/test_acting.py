@@ -3,6 +3,7 @@ import json
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -77,6 +78,10 @@ def test_style_choice(sea):
     project.save(pid, "Pearl", style="story"); db.run("UPDATE files SET role='prop'")
     assert acting.style(project.get(pid)) == "story_wait"
     with pytest.raises(ValueError, match="nhân vật"): engine.job_script(video(pid))
+    vid = video(pid, status="planned"); db.update("videos", vid, publish_at=time.time() + 3600)
+    d, queued = engine.desk_of(db.one("SELECT * FROM videos WHERE id=?", vid)), lambda: db.one("SELECT 1 FROM jobs WHERE kind='script' AND ref=?", vid)
+    engine.plan(d, "anthropic", time.time()); assert not queued()  # chưa có nhân vật thì chờ, không báo lỗi
+    db.run("UPDATE files SET role='character' WHERE id=1"); engine.plan(d, "anthropic", time.time()); assert queued()
     project.save(pid, "Pearl"); assert json.loads(project.get(pid)["settings"])["style"] == "story"  # lưu tên không làm mất kiểu đã chọn
 
 

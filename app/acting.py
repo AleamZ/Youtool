@@ -349,7 +349,7 @@ def _hands(act, s):
         "cheer": (((.6, .8 + .15 * sin(8 * s), .2), (.2 + .2 * sin(8 * s), 1, .1)),) * 2,
         "talk": (((.45, -.6 + .15 * sin(1.9 * s), .5), (.35 + .25 * sin(2.3 * s + 1), .1 + .4 * sin(2.7 * s + 2), .9)), ((.45, -.5 + .2 * sin(1.7 * s + .6), .5), (.35 + .3 * sin(2.3 * s), .25 + .45 * sin(3.1 * s), .9))),
         "think": (None, ((.25, -.55, .6), (-.3, 1, .45))),
-        "laugh": (((.3, -.5, .6), (-.45, .1 + .12 * sin(13 * s), .8)),) * 2,
+        "laugh": (((.55, -.75, .35), (-.55, -.3 + .1 * sin(13 * s), .8)),) * 2,
         "surprised": (((.65, .05, .5), (.3, 1, .45)),) * 2,
         "sing": (((.8, .1 + .2 * sin(1.6 * s), .5), (.7, .45 + .2 * sin(1.6 * s - .5), .6)),) * 2,
         "hug": (((.35, 0, 1), (-.3, .12, 1)),) * 2,
@@ -493,12 +493,12 @@ def _animate(c, by, cam, frames, dt, secs, sea, rnd, lips, speaker):
         turn = turnS.v if f else 0.0
         push, was = 0.0 if was is None else (fast - was) / dt, fast
         lean = leanS(_clamp(push * 2.4, -16, 16), dt)  # lấy đà thì chúi, hãm lại thì ngả ra sau
-        flow += (_clamp(fast / 3, 0, 1) - flow) * min(1, 5 * dt)
+        flow += (_clamp(fast / 3, 0, 1) - flow) * (min(1, 5 * dt) if f else 1)
         o["x"], o["y"], o["z"] = x, y, z
         if swim or sea:
             phase += dt * {"jelly": 2.2 + 3.6 * flow, "fish": 3.4 + 6 * flow, "whale": 1.6 + 2 * flow, "ray": 1.6 + 2.7 * flow}.get(g["body"], 2 + 4.2 * flow)
             o["y"] += (.016 * sin(1.25 * t + c["phase"]) + .02 * flow * sin(phase + .6)) * h
-            o["pitch"] = {"mermaid": 34, "jelly": 20, "human": 30}.get(g["body"], 0) * flow - _clamp(v[1] * 2.4, -22, 22) * (1 if not human else .4) + lean * (.6 if human else .3)
+            o["pitch"] = {"mermaid": 48, "jelly": 24, "human": 42}.get(g["body"], 0) * flow - _clamp(v[1] * 2.4, -22, 22) * (1 if not human else .4) + lean * (.6 if human else .3)
             o["roll"] = -_clamp(turn * .09, -20, 20)
             o["amp"] = (17 if g["body"] != "human" else 9) * (1 + flow)
             if human:  # sóng bơi truyền từ ngực xuống đuôi, đầu giữ ngược lại cho vững
@@ -512,7 +512,7 @@ def _animate(c, by, cam, frames, dt, secs, sea, rnd, lips, speaker):
             o["sy"] += 7 * flow * sin(phase); o["hy"] -= 5 * flow * sin(phase)
         o["phase"] = phase
         o["sp"] += 1.5 * sin(1.45 * t + c["phase"]) + lean * .4; o["sr"] += 2.6 * drift(t, 0); o["sy"] += 3 * drift(t, 1)
-        o["hp"] += -.7 * o["pitch"] * human + 1.8 * drift(t, 2); o["hr"] += 2.6 * drift(t + .4, 0) - o["roll"] * .4 * human
+        o["hp"] += -.9 * o["pitch"] * human + 1.8 * drift(t, 2); o["hr"] += 2.6 * drift(t + .4, 0) - o["roll"] * .4 * human
         o["lid"] = max([min(1, max(0, 1 - (abs(t - b) - .03) / .09)) for b in lids if abs(t - b) < .2] + [0])
         gy, gp = next(((p, r) for when, p, r in glance if t < when), (0, 0))
         o["hy"] += lookY(gy, dt) * (1 - flow); o["hp"] += lookP(gp, dt); q["hp"] += sum(9 * _bell(t, n, n + .5, .25) for n in nods)
@@ -527,8 +527,9 @@ def _animate(c, by, cam, frames, dt, secs, sea, rnd, lips, speaker):
                 for side, pose in zip("lr", _hands(name, s)):  # tay nối thẳng từ cử chỉ này sang cử chỉ sau, không buông xuống giữa chừng
                     if pose:
                         lifted[side] = max(lifted[side], _bell(s, 0, part if last else part + .55))
-                        if s < part:
-                            hands[side] = pose
+                        if s < part:  # đổi sang cử chỉ khác thì tay đưa dần tới, không giật
+                            old = hands.get(side) if lifted[side] > .02 else None
+                            hands[side] = tuple(tuple(m + (n - m) * min(1, 11 * dt) for m, n in zip(u, w)) for u, w in zip(old, pose)) if old else pose
             elif name == "spin" and s >= part:
                 q["yaw"] += 360
         o["lid"] = q.pop("lid")
@@ -568,6 +569,9 @@ def _animate(c, by, cam, frames, dt, secs, sea, rnd, lips, speaker):
             o["hy"] += head[0] * .8
             o["sy"] += head[0] * .15
             o["hp"] += head[1] * .8
+            # quay đi quá thì khán giả chỉ thấy tai: người đang nói phải cho thấy cả miệng
+            off, most = _wrap(o["yaw"] + o["sy"] + o["hy"] - face), 34 if speaks else 52
+            o["hy"] -= (off - _clamp(off, -most, most)) * (1 - flow) * max(0, 1 - abs(_wrap(S["yaw"].y)) / 40)
         # tóc và đuôi đi sau thân: bị kéo lại khi quay, khi lao tới, rồi đung đưa cho hết đà
         side, nod = o["yaw"] + o["sy"] + o["hy"] + o["hr"], o["hp"] + o["sp"] + o["pitch"]
         spin, tip = (0.0, 0.0) if headWas is None else ((side - headWas[0]) / dt, (nod - headWas[1]) / dt)
@@ -593,6 +597,8 @@ def _camera(act, cast, frames, secs, tall) -> list[list[float]]:
         group = chosen
     close = {"close": (.46, .74), "medium": (.72, .58), "push_in": (.66, .6), "low_angle": (.8, .56), "follow": (1.0, .52), "orbit": (.9, .52)}.get(kind, (.95, .5))
     side = -1 if n % 2 else 1
+    if len(group) == 1 and (to := next((c for c in cast if c["a"]["name"] == group[0]["a"]["look_at"] and c is not group[0]), None)):
+        side = 1 if to["end"][0] > group[0]["end"][0] else -1  # máy đứng về phía người được nhìn, để thấy mặt chứ không thấy gáy
     out, mid, dist = [], None, None
     on = lambda c, p: abs(p[0]) < 5.5 * (.7 if tall else 1) and p[2] < 9
     for f in range(frames):
@@ -605,16 +611,16 @@ def _camera(act, cast, frames, secs, tall) -> list[list[float]]:
         if len(seen) == 1 and kind != "wide":
             c, p = seen[0]
             H, W = close[0] * c["h"], wide(c) * .5 if kind != "close" else 0
-            W = max(W * (.8 if tall else 1), close[0] * c["h"] * .6, c["g"]["head"] * 1.3 * c["h"])
+            W = max(W * ((.55 if kind in ("medium", "push_in") else .8) if tall else 1), close[0] * c["h"] * .6, c["g"]["head"] * 1.3 * c["h"])
             aim = [p[0] - c["g"]["neckX"] * c["h"] * .7, p[1] + close[1] * c["h"], p[2]]  # đầu có khi lệch khỏi tâm mô hình
         else:
-            H, W = (top - low) * .66, (right - left) / 2 + (-.05 if tall else .25)
+            H, W = (top - low) * .66, (right - left) / 2 + (-.12 if tall else .25)
             aim = [(left + right) / 2, (top + low) / 2, sum(p[2] for _, p in seen) / len(seen)]
         if kind == "wide":
-            H, W, aim[1] = H + 1.0, W + (.6 if tall else 1.3), aim[1] + (.35 if tall else .7)
+            H, W, aim[1] = H + 1.0, W + (.45 if tall else 1.3), aim[1] + (.35 if tall else .7)
         d = _clamp(max(H / tv, W / th), 1.3, 22)
         if tall:
-            aim[1] -= .12 * d * tv  # chừa chỗ cho phụ đề ở dưới
+            aim[1] -= (.12 if len(seen) == 1 and kind != "wide" else .02) * d * tv  # chừa chỗ cho phụ đề ở dưới
         m = 1 if f == 0 else 1 - math.exp(-3 / FILM)
         mid = aim if mid is None else [q + (b - q) * m for q, b in zip(mid, aim)]
         dist = d if dist is None else dist + (d - dist) * m
