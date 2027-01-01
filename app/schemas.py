@@ -5,6 +5,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from pydantic.json_schema import SkipJsonSchema
 
 
+COVER = "2-5 từ, đọc một lần là hiểu. Không viết hoa toàn bộ. Tránh chữ dễ đọc nhầm, ví dụ đại từ 'ai' viết thành 'AI' sẽ bị hiểu là trí tuệ nhân tạo"
+
+
 class M(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -105,7 +108,7 @@ class Script(M):
     title: str
     description: str
     tags: list[str]
-    thumbnail_text: str = Field(description="2-5 từ")
+    thumbnail_text: str = Field(description=COVER)
     sources: list[str] = Field(description="URL nguồn cho các số liệu; [] nếu không có")
     realistic_ai: bool = Field(description="True nếu có cảnh AI trông như thật cần khai báo với YouTube")
     scenes: list[Scene]

@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 from pydantic import Field, model_validator
 
 from . import ai, config, db, unity
-from .schemas import M
+from .schemas import COVER, M
 
 BODIES = Literal["mermaid", "jelly", "human", "fish", "whale", "ray", "other"]
 SPOTS = {"center": (0, 0), "left": (-1.3, 0), "right": (1.3, 0), "far_left": (-3, 1.2), "far_right": (3, 1.2), "back": (0, 3.4), "back_left": (-2.8, 4), "back_right": (2.8, 4),
@@ -51,11 +51,18 @@ class Acting(M):
     look_at: str = Field(description="Tên nhân vật đang nhìn, hoặc 'camera', hoặc ''")
 
 
+class Thing(M):
+    model: str = Field(description="Mã mô hình trong boi_canh")
+    spot: Literal["front", "left", "right", "back"] = Field(description="Chỗ đặt so với các nhân vật")
+    size: float = Field(description="Cạnh dài nhất, mét, 0.2-3")
+
+
 class Shot(M):
     place: str = Field(description="Tên một bối cảnh trong places")
     speaker: str = Field(description="Tên nhân vật nói câu này, phải có trong cast. '' là người kể chuyện")
     narration: str = Field(description="Đúng những gì được nói thành tiếng trong cảnh, 1-2 câu, của một người duy nhất. Không ghi tên người nói")
     cast: list[Acting] = Field(description="1-4 nhân vật có mặt")
+    things: list[Thing] = Field(description="0-2 món đồ mà lời nói của cảnh này nhắc tới là đang có ở đó; [] nếu không nhắc món nào")
     camera: Camera
     focus: str = Field(description="Tên nhân vật máy quay theo, '' là tất cả")
     pause: float = Field(description="Số giây diễn không lời sau lời kể, 0-3")
@@ -65,7 +72,7 @@ class Story(M):
     title: str
     description: str
     tags: list[str]
-    thumbnail_text: str = Field(description="2-5 từ")
+    thumbnail_text: str = Field(description=COVER)
     roles: list[Role] = Field(description="1-5 nhân vật")
     places: list[Place] = Field(description="1-3 bối cảnh")
     shots: list[Shot]
@@ -91,7 +98,7 @@ class Beats(M):
     title: str
     description: str
     tags: list[str]
-    thumbnail_text: str = Field(description="2-5 từ")
+    thumbnail_text: str = Field(description=COVER)
     people: list[str] = Field(description="Nhân vật dùng cho cả phim: tên, mã mô hình, tính cách")
     settings: list[str] = Field(description="Bối cảnh dùng chung: tên và mô tả")
     parts: list[str] = Field(description="Dàn ý từng phần, theo thứ tự")
@@ -170,6 +177,7 @@ def prompt(v, p, lang, minutes=0) -> str:
               "- Người kể chuyện (speaker '') chỉ dùng cho tối đa một phần ba số cảnh, khi cần dẫn chuyện.\n"
               "- Người đang nói thường được quay cận hoặc trung, nhìn người nghe; người nghe phản ứng bằng cử chỉ.\n"
               "- Hành động phải thấy được trên hình: kể 'bơi tới' thì start khác end, kể 'vẫy tay' thì có wave, kể 'nhìn' thì có look_at. Đừng kể điều mà cử chỉ và bối cảnh không diễn được.\n"
+              "- Ai hoặc vật gì được nói là đang ở đó thì phải thấy được: nhân vật, con vật nằm trong cast, món đồ nằm trong things. Không có mô hình nào hợp thì đổi tình tiết, không để nhân vật cứu, cầm, nhặt hay nói chuyện với thứ không có trên hình.\n"
               "- Cảnh đầu có chuyện xảy ra ngay, không giới thiệu. Đổi máy quay giữa các cảnh: toàn cảnh, hai người, cận mặt, đi theo.\n"
               "- Nhân vật giữ vị trí hợp lý giữa các cảnh liền nhau cùng bối cảnh. Hai nhân vật nói chuyện thì đứng left và right, nhìn nhau.\n"
               "- Tên gọi, tính cách và thế giới theo kien_thuc; không bịa tính năng. Cảnh cuối có lời mời nhẹ nhàng, không đọc liên kết.\n"
@@ -202,7 +210,7 @@ def script(s: dict, pid) -> dict:
         cast = {a["who"]: {**roles[a["who"]], **{k: a[k] for k in ("start", "end", "look_at")}, "actions": a["actions"][:3]} for a in c["cast"]}  # mỗi người một lần
         says = c.get("speaker", "") if c.get("speaker", "") in cast else ""
         scenes.append({"narration": c["narration"], "visual": "act", "heading": c["place"][:60], "points": [], "stat": "", "bars": [], "objects": [], "video_prompt": "",
-                       "act": {"place": places[c["place"]], "cast": list(cast.values()), "camera": c["camera"], "focus": c["focus"] or says, "speaker": says, "pause": round(max(0.0, min(3.0, c["pause"])), 1), "n": i}})
+                       "act": {"place": places[c["place"]], "cast": list(cast.values()), "camera": c["camera"], "focus": c["focus"] or says, "speaker": says, "things": [{"model": n, "spot": x["spot"], "size": round(max(.2, min(3.0, x["size"])), 2)} for x in c.get("things") or [] if (n := _num(x["model"])) in stuff][:2], "pause": round(max(0.0, min(3.0, c["pause"])), 1), "n": i}})
     return {"title": s["title"], "description": s["description"], "tags": s["tags"], "thumbnail_text": s["thumbnail_text"], "sources": [], "realistic_ai": False, "scenes": scenes, "story": s}
 
 
@@ -333,10 +341,10 @@ def look(place, tall) -> dict:
             "caustic": caustic, "rays": rays, "bubbles": 1.0 if sea else 0.0, "fogFrom": 12 if sea else 30, "fogTo": 62 if sea else 130}
 
 
-def props(place, tall) -> list[dict]:
+def props(place, tall, things=()) -> list[dict]:
     """Large pieces on their marks, small ones strewn around, and always a clear view from the camera to the actors."""
     out, rnd, k = [], random.Random(place["name"]), .62 if tall else 1
-    taken = []
+    taken = [(t["x"], t["z"], t["size"]) for t in things]
     for p in place["pieces"]:
         x, z = SET[p["spot"]]
         x, z = x * k, z * (1.3 if tall else 1) + max(0, p["size"] - 8) * .45  # khung dọc hẹp: lùi nhà ra sau mới thấy trọn
@@ -430,7 +438,7 @@ class Spring:
         return self.y
 
 
-def perform(act, rigs, secs, tall, lips=()) -> dict:
+def perform(act, rigs, secs, tall, lips=(), flip=False) -> dict:
     """Frame-by-frame numbers for every actor and the camera. rigs: model number -> what `rig` returned. lips: what `voice.lips` heard."""
     frames, dt, sea = max(2, math.ceil(secs * FILM)), 1 / FILM, act["place"]["kind"] == "underwater"
     k, rnd, cast = .48 if tall else 1, random.Random(act["n"] * 31 + len(act["cast"])), []
@@ -444,7 +452,8 @@ def perform(act, rigs, secs, tall, lips=()) -> dict:
             while any(math.hypot(x - u, z - v) < .5 * (a["height"] + b) * k ** .5 for u, v, b in used[w]):  # không đứng chồng lên nhau
                 x, z = x + .45 * (1 if x >= 0 else -1), z + .35
             used[w].append((x, z, a["height"]))
-            ends[w] = (x, (.22 * a["height"] + .1 if sea else 0) + (1.6 if a[w] == "above" else 1.2 if a[w].startswith("off") and sea else 0), z)
+            hover = .3 * tall_h + .15 if sea and g["body"] in ("fish", "whale", "ray") else 0  # cá bơi lơ lửng, còn lại đứng trên nền
+            ends[w] = (x, hover + (1.6 if a[w] == "above" else 1.2 if a[w].startswith("off") and sea else 0), z)
         dist = math.dist(ends["start"], ends["end"])
         speed = 3.1 if sea or g["body"] in SWIMS else 1.9
         trip = _clamp(dist / speed, .9, max(1.0, secs * (.6 if len(a["actions"]) > 1 or a["actions"][0] != "idle" else .85))) if dist > .05 else 0
@@ -460,11 +469,26 @@ def perform(act, rigs, secs, tall, lips=()) -> dict:
             u = s ** 2.2 if leave else 1 - (1 - s) ** 2.2 if enter else _ease(s)  # từ ngoài vào thì đã có đà, đi ra thì nhanh dần
             return x0 + (x1 - x0) * u, y0 + (y1 - y0) * u + arc * math.sin(math.pi * u), z0 + (z1 - z0) * u - arc * 1.6 * math.sin(math.pi * u)
         c["path"] = [where(f * dt) for f in range(frames + 1)]
-    cam = _camera(act, cast, frames, secs, tall)
+    things = _things(act, cast, tall)
+    cam, logo = _camera(act, cast, frames, secs, tall, things, flip)
     by = {c["a"]["name"]: c for c in cast}
     for c in cast:
         _animate(c, by, cam, frames, dt, secs, sea, rnd, lips, act.get("speaker", ""))
-    return {"frames": frames, "camera": [round(v, 4) for row in cam for v in row], "cast": [[round(v, 4) for v in c["f"]] for c in cast]}
+    return {"frames": frames, "logo": logo, "things": things, "camera": [round(v, 4) for row in cam for v in row], "cast": [[round(v, 4) for v in c["f"]] for c in cast]}
+
+
+def _things(act, cast, tall) -> list[dict]:
+    """What the words of this shot talk about, next to the actors and never inside one of them."""
+    out, busy = [], [(c[w][0], c[w][2], c["a"]["height"] * .5) for c in cast for w in ("start", "end")]
+    for t in act.get("things") or []:
+        spot = "back" if t["spot"] == "front" and t["size"] > 1.2 else t["spot"]  # món lớn đặt trước sẽ che nhân vật
+        dx, dz = {"front": (0, -1), "left": (-1, 0), "right": (1, 0), "back": (0, 1)}[spot]
+        x, z = dx * (.8 if tall else 1.6), dz * (1 if dz < 0 else 1.6) - (.3 if dx else 0)
+        while any(math.hypot(x - a, z - b) < r + t["size"] * .5 for a, b, r in busy):
+            x, z = x + dx * .2, z + dz * .2
+        busy.append((x, z, t["size"] * .5))
+        out.append({"model": t["model"], "x": round(x, 3), "y": 0, "z": round(z, 3), "yaw": 180 - dx * 25, "size": t["size"]})
+    return out
 
 
 def _animate(c, by, cam, frames, dt, secs, sea, rnd, lips, speaker):
@@ -513,7 +537,8 @@ def _animate(c, by, cam, frames, dt, secs, sea, rnd, lips, speaker):
         o["x"], o["y"], o["z"] = x, y, z
         if swim or sea:
             phase += dt * {"jelly": 2.2 + 3.6 * flow, "fish": 3.4 + 6 * flow, "whale": 1.6 + 2 * flow, "ray": 1.6 + 2.7 * flow}.get(g["body"], 2 + 4.2 * flow)
-            o["y"] += (.016 * sin(1.25 * t + c["phase"]) + .02 * flow * sin(phase + .6)) * h
+            stands = g["body"] not in ("fish", "whale", "ray")
+            o["y"] += ((.008 + .008 * sin(1.25 * t + c["phase"]) if stands else .016 * sin(1.25 * t + c["phase"])) + .02 * flow * sin(phase + .6) + .3 * flow * stands) * h  # bơi thì nhấc khỏi nền, dừng lại thì chạm nền
             o["pitch"] = {"mermaid": 48, "jelly": 24, "human": 42}.get(g["body"], 0) * flow - _clamp(v[1] * 2.4, -22, 22) * (1 if not human else .4) + lean * (.6 if human else .3)
             o["roll"] = -_clamp(turn * .09, -20, 20)
             o["amp"] = (17 if g["body"] != "human" else 9) * (1 + flow)
@@ -573,8 +598,7 @@ def _animate(c, by, cam, frames, dt, secs, sea, rnd, lips, speaker):
             o[k] = q[k]
         o["open"], o["talk"] = _clamp(o["open"], 0, 1), _clamp(o["talk"], 0, 1)
         o["yaw"] += yaw
-        if not sea and a["start"] != "above" and a["end"] != "above":
-            o["y"] = max(o["y"], 0.0)
+        o["y"] = max(o["y"], 0.0)
         o["sq"] = _clamp(squash(_clamp(S["y"].v / h * .09, -.08, .08), dt) + .006 * sin(1.45 * t + c["phase"]), -.1, .1)
         if human:  # đầu và mắt hướng về người đang nhìn
             tx, ty, tz = (to[0], to[1] + friend["h"] * .7, to[2]) if to else eye if a["look_at"] == "camera" or fast < .4 else (x + v[0], y + h * .7, z + v[2])
@@ -601,7 +625,80 @@ def _animate(c, by, cam, frames, dt, secs, sea, rnd, lips, speaker):
         c["f"] += [o[n] for n in CHANNELS]
 
 
-def _camera(act, cast, frames, secs, tall) -> list[list[float]]:
+def _seen(row, p, half, low, high, tall):
+    """Where something stands in the picture: left, right, bottom, top, with -1 and 1 at the edges. None when behind the camera."""
+    f = [b - a for a, b in zip(row[:3], row[3:6])]
+    n = math.hypot(*f) or 1
+    fx, fy, fz = (a / n for a in f)
+    flat, tv = math.hypot(fx, fz) or 1e-6, math.tan(math.radians(row[6] / 2))
+    def at(y):
+        vx, vy, vz = p[0] - row[0], y - row[1], p[2] - row[2]
+        return (vx * fz - vz * fx) / flat, vy * flat - (vx * fx + vz * fz) * fy / flat, vx * fx + vy * fy + vz * fz
+    (x, y0, d0), (_, y1, d1) = at(p[1] + low), at(p[1] + high)
+    if min(d0, d1) < .2:
+        return None
+    wide, d = tv * (9 / 16 if tall else 16 / 9), (d0 + d1) / 2
+    return (x - half) / (d * wide), (x + half) / (d * wide), y0 / (d0 * tv), y1 / (d1 * tv)
+
+
+def _settle(out, cast, group, close, tall, flip):
+    """Move the whole shot back or sideways until nobody is sliced by the edge, heads are inside and the logo's corner is free."""
+    th = math.tan(math.radians(18)) * (9 / 16 if tall else 16 / 9)
+    corner = (.44, .97, .81, .94) if tall else (.68, .97, .71, .94)
+    if flip:
+        corner = (-corner[1], -corner[0], *corner[2:])
+    picks = sorted({round(i * (len(out) - 1) / 8) for i in range(9)})
+    who = []
+    for c in cast:
+        w, _, *d = c["g"]["size"]
+        half = max(.16, .5 * max(w, d[0] * (1 if c["g"]["body"] in ("fish", "whale", "ray") else .5) if d else 0) / max(.01, c["g"]["size"][1])) * c["h"]
+        still = [f for f in picks if math.dist(c["path"][f], c["path"][f + 1]) * FILM < .4 and abs(c["path"][f][0]) < 5]  # đang vào hay ra khỏi cảnh thì được phép cắt ngang mép
+        who.append((c, half, still))
+
+    props = [x for x in group if not any(x is c for c in cast)]
+
+    def moved(row, zoom, pan):
+        pos, mid = row[:3], row[3:6]
+        away = [(a - b) * zoom for a, b in zip(pos, mid)]
+        flat = math.hypot(away[0], away[2]) or 1e-6
+        by = pan * math.sqrt(sum(a * a for a in away)) * th
+        side = [-away[2] / flat * by, 0, away[0] / flat * by]
+        mid = [m + s for m, s in zip(mid, side)]
+        return [mid[0] + away[0], max(.3, mid[1] + away[1]), mid[2] + away[2], *mid, row[6]]
+
+    def faces(row, c, f):
+        g, h = c["g"], c["h"]
+        p = c["path"][f]
+        return _seen(row, (p[0] - g["neckX"] * h * .7, p[1], p[2]), g["head"] * h, g["neck"] * h, h, tall)
+
+    def cost(zoom, pan):
+        bad, cover = 0.0, 0
+        rows = {f: moved(out[f], zoom, pan) for f in picks}
+        for c, half, still in who:
+            mine = any(c is x for x in group)
+            for f in still:
+                face = faces(rows[f], c, f)
+                body = _seen(rows[f], c["path"][f], half, 0, c["h"], tall)
+                if not body or not face:
+                    bad += mine * 4
+                    continue
+                shown = max(0.0, min(1, body[1]) - max(-1, body[0])) / max(1e-6, body[1] - body[0])
+                if mine:
+                    bad += 4 * sum(max(0.0, v - .97) for v in (-face[0], face[1], face[3]))
+                if 0 < shown < .97 and not (mine and close):  # quay cận người này thì thân được phép tràn khung
+                    bad += .4 + min(shown, 1 - shown) * 2
+            cover += any((b := faces(rows[f], c, f)) and b[0] < corner[1] and b[1] > corner[0] and b[3] > corner[2] and b[2] < corner[3] for f in picks)
+        for t in props:  # món được nhắc tới
+            box = _seen(rows[picks[-1]], t["path"][0], t["h"] * .83, 0, t["h"], tall)
+            bad += 3 * (sum(max(0.0, v - .97) for v in (-box[0], box[1], -box[2])) if box else 2) * len(picks) / 2
+        return bad / len(picks) * 2 + cover / len(picks) * .5 + (zoom - 1) * .9 + abs(pan) * .5, cover
+
+    zooms = (1, 1.1, 1.2, 1.3, 1.45, 1.6, 1.8, 2.1)
+    (_, cover), zoom, pan = min(((cost(z, p), z, p) for z in (zooms[:5] if close else zooms) for p in (0, -.15, .15, -.3, .3, -.45, .45)), key=lambda x: x[0][0])
+    return [moved(r, zoom, pan) for r in out], not cover
+
+
+def _camera(act, cast, frames, secs, tall, things=(), flip=False) -> tuple[list[list[float]], bool]:
     """x y z, looking at x y z, lens. The distance always follows from how big the subject should be in the picture."""
     kind, n, fov = act["camera"], act["n"], 36.0
     tv = math.tan(math.radians(fov / 2))
@@ -611,6 +708,8 @@ def _camera(act, cast, frames, secs, tall) -> list[list[float]]:
         group = chosen + [c for c in cast if c not in chosen] if kind != "two_shot" or len(cast) < 3 else (chosen + [c for c in cast if c not in chosen])[:2]
     else:
         group = chosen
+    alone = len(group) == 1 and not things and kind != "wide"
+    group = group + [{"a": {"name": "", "look_at": ""}, "g": plain_rig(), "h": t["size"] * .6, "path": [(t["x"], 0, t["z"])] * (frames + 1), "end": (t["x"], 0, t["z"])} for t in things]  # món được nhắc tới cũng phải lọt khung
     close = {"close": (.46, .74), "medium": (.72, .58), "push_in": (.66, .6), "low_angle": (.8, .56), "follow": (1.0, .52), "orbit": (.9, .52)}.get(kind, (.95, .5))
     side = -1 if n % 2 else 1
     if len(group) == 1 and (to := next((c for c in cast if c["a"]["name"] == group[0]["a"]["look_at"] and c is not group[0]), None)):
@@ -660,4 +759,4 @@ def _camera(act, cast, frames, secs, tall) -> list[list[float]]:
         a, e = math.radians(ang), math.radians(up + .3 * math.sin(1.1 * t))
         pos = [mid[0] + r * math.sin(a) * math.cos(e), max(.3, mid[1] + r * math.sin(e)), mid[2] - r * math.cos(a) * math.cos(e)]
         out.append([*pos, *mid, fov])
-    return out
+    return _settle(out, cast, group, alone, tall, flip)

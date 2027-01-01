@@ -18,6 +18,7 @@ Shader "YouTool/Ground"
             #include "AutoLight.cginc"
             #include "YouToolSea.cginc"
             fixed4 _Color, _Dark, _LightColor0;
+            float4 _YTFeet[8];
             struct v2f { float4 pos : SV_POSITION; float3 n : TEXCOORD0; float3 w : TEXCOORD1; SHADOW_COORDS(2) UNITY_FOG_COORDS(3) };
             v2f vert (appdata_base v)
             {
@@ -39,6 +40,11 @@ Shader "YouTool/Ground"
                 float3 c = lerp(_Dark.rgb, _Color.rgb, saturate(.5 + .35 * patches + .5 * (ripple - .5) * far));
                 float lit = saturate(dot(normalize(i.n), normalize(_WorldSpaceLightPos0.xyz)) * 1.3) * lerp(.45, 1, SHADOW_ATTENUATION(i));
                 float3 col = c * (lerp(_Dark.rgb * .9, _LightColor0.rgb * .94, lit) + Caustic(i.w) * far);
+                for (int k = 0; k < 8; k++)
+                {
+                    float2 off = (p - _YTFeet[k].xy) / max(.01, _YTFeet[k].z);
+                    col *= 1 - _YTFeet[k].w * exp(-dot(off, off) * 2.2);
+                }
                 UNITY_APPLY_FOG(i.fogCoord, col);
                 return fixed4(col, 1);
             }

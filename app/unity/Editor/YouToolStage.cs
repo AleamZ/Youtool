@@ -76,16 +76,25 @@ public static class YouToolStage
         var rt = new RenderTexture(desc);
         var tex = new Texture2D(c.width, c.height, TextureFormat.RGB24, false);
         cam.targetTexture = rt;
+        var feet = new Vector4[8];
         for (int f = 0; f < c.frames; f++)
         {
             float sec = f / (float)c.fps;
             Shader.SetGlobalVector("_YTSea", new Vector4(sec * .9f, k.caustic, 0, 0));
             int q = f * 7;
-            cam.transform.position = new Vector3(c.camera[q], c.camera[q + 1], c.camera[q + 2]);
+            cam.transform.position = new Vector3(c.camera[q], Mathf.Max(c.camera[q + 1], Height(c.camera[q], c.camera[q + 2]) + .3f), c.camera[q + 2]);
             cam.transform.LookAt(new Vector3(c.camera[q + 3], c.camera[q + 4], c.camera[q + 5]));
             cam.fieldOfView = c.camera[q + 6];
             dome.position = cam.transform.position;
             foreach (Puppet p in cast) Act(p, f);
+            for (int i = 0; i < feet.Length; i++)  // bóng mềm dưới chân, mờ dần khi nhân vật rời nền
+            {
+                feet[i] = Vector4.zero;
+                if (i >= cast.Count) continue;
+                Vector3 at = cast[i].t.position; float h = cast[i].a.height;
+                feet[i] = new Vector4(at.x, at.z, h * .3f, .55f * Mathf.Clamp01(1 - (at.y - Height(at.x, at.z)) / (h * .6f)));
+            }
+            Shader.SetGlobalVectorArray("_YTFeet", feet);
             for (int i = 0; i < glow.Count; i++) Drift(glow[i], drift[i], sec, cam.transform);
             cam.Render();
             RenderTexture.active = rt;
@@ -104,7 +113,8 @@ public static class YouToolStage
         p.p.Frame(p.a.f, frame);
         int at = frame * (int)YouToolPuppet.C.Count;
         Func<YouToolPuppet.C, float> g = c => p.a.f[at + (int)c];
-        p.t.position = new Vector3(g(YouToolPuppet.C.x), g(YouToolPuppet.C.y), g(YouToolPuppet.C.z));
+        float px = g(YouToolPuppet.C.x), pz = g(YouToolPuppet.C.z);
+        p.t.position = new Vector3(px, g(YouToolPuppet.C.y) + Height(px, pz), pz);
         p.t.rotation = Quaternion.Euler(0, g(YouToolPuppet.C.yaw), 0) * Quaternion.Euler(g(YouToolPuppet.C.pitch), 0, g(YouToolPuppet.C.roll));
         float tall = 1 + g(YouToolPuppet.C.sq), thin = 1 / Mathf.Sqrt(tall);  // co giãn nhẹ, giữ nguyên thể tích
         p.t.localScale = new Vector3(thin, tall, thin) * p.a.height;
@@ -203,7 +213,7 @@ public static class YouToolStage
 
     static float Height(float x, float z)  // sân giữa phẳng, xa dần thì nhấp nhô
     {
-        float away = Mathf.Clamp01((Mathf.Sqrt(x * x + z * z) - 7) / 14);
+        float away = Mathf.Clamp01((Mathf.Sqrt(x * x + z * z) - 7) / 14) * Mathf.Clamp01((z + 6) / 8);  // phía máy quay luôn phẳng, không có gò đất che chân
         return away * ((Mathf.PerlinNoise(x * .07f + 40, z * .07f + 40) - .4f) * 3.2f);
     }
 

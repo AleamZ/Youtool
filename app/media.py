@@ -236,7 +236,7 @@ def unity_shot(sc, size, pal) -> dict:
     return unity_spec("shot", size, pal, 8, model=sc["glb"]) if sc.get("glb") else unity_spec("shot", size, pal, 6, sc["objects"])
 
 
-def act_shots(script, clips, size, pid, work: Path) -> dict:
+def act_shots(script, clips, size, pid, work: Path, lang="") -> dict:
     """Every scene the product's characters act in, worked out frame by frame. Scene number -> what Unity needs."""
     from . import acting, local
     tall, rigs, meshes, out = size[1] > size[0], {}, {}, {}
@@ -256,18 +256,18 @@ def act_shots(script, clips, size, pid, work: Path) -> dict:
             rigs[n] = acting.rig(pid or 0, n)
         except ValueError as e:
             raise RenderError(str(e)) from None
-    local.glbs(pid or 0, [(n, True) for n in rigs] + [(n, False) for _, act in todo for n in [x["model"] for x in act["place"]["pieces"]] + act["place"]["scatter"]])
+    local.glbs(pid or 0, [(n, True) for n in rigs] + [(n, False) for _, act in todo for n in [x["model"] for x in act["place"]["pieces"] + (act.get("things") or [])] + act["place"]["scatter"]])
     for i, act in todo:
         secs = voice.duration(clips[i][0]) + .35 + act["pause"]
-        p = acting.perform(act, rigs, secs, tall, voice.lips(clips[i][0], clips[i][1], acting.FILM) if act.get("speaker") else ())
+        p = acting.perform(act, rigs, secs, tall, voice.lips(clips[i][0], clips[i][1], acting.FILM) if act.get("speaker") else (), lang == "ar")
         actors = []
         for a, f in zip(act["cast"], p["cast"]):
             g = rigs[a["model"]]
             actors.append({"mesh": mesh(a["model"], True), "height": a["height"] if g["body"] not in ("fish", "whale", "ray") else a["height"] * g["size"][1] / max(g["size"]),
                            **{k: g[k] for k in ("body", "waist", "neck", "neckX", "head", "eyes", "mouth")}, "f": f})
         out[i] = {"v": unity.stamp(), "kind": "act", "width": size[0], "height": size[1], "fps": acting.FILM, "frames": p["frames"], "seed": act["n"] + 1, "dark": "", "mid": "", "accent": "",
-                  "look": acting.look(act["place"], tall), "props": [{**{k: v for k, v in x.items() if k != "model"}, "mesh": m} for x in acting.props(act["place"], tall) if (m := mesh(x["model"], False))],
-                  "actors": actors, "camera": p["camera"]}
+                  "look": acting.look(act["place"], tall), "props": [{**{k: v for k, v in x.items() if k != "model"}, "mesh": m} for x in p["things"] + acting.props(act["place"], tall, p["things"]) if (m := mesh(x["model"], False))],
+                  "actors": actors, "camera": p["camera"], "logo": p["logo"]}
     return out
 
 
@@ -579,13 +579,13 @@ def build(script, lang, fmt, seed, work: Path, pid=None) -> dict:
     clips = narrate(script, lang, work, pid)
     activity.say("Chuẩn bị hình ảnh")
     script, mark = pick_assets(order_models(script), pid), logo(pid)
-    acts = act_shots(script, clips, size, pid, work)
+    acts = act_shots(script, clips, size, pid, work, lang)
     in_unity = unity_prepare(script, size, pal, acts)
     chunks, at = [], 0.0
     for i, (sc, (aud, caps)) in enumerate(zip(script["scenes"], clips)):
         seg = work / f"s{i:02}.mkv"
         activity.say(f"Ghép cảnh {i + 1}/{len(clips)}")
-        render_scene({**sc, "logo": mark, "shot": acts.get(i)}, aud, caps, size, lang, pal, seg, in_unity)
+        render_scene({**sc, "logo": mark if (acts.get(i) or {}).get("logo", True) else None, "shot": acts.get(i)}, aud, caps, size, lang, pal, seg, in_unity)
         chunks += [(at + a, at + b, x) for a, b, x in caps]
         at += voice.duration(seg)
     activity.say("Ghép video và ảnh bìa")

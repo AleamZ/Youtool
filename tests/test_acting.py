@@ -16,8 +16,8 @@ STORY = {"title": "Đèn lồng tắt mất rồi", "description": "Gaya đi tì
          "roles": [{"name": "Gaya", "model": "m1", "voice": "girl", "height": 1.6}, {"name": "Bé Cá", "model": "m999", "voice": "creature", "height": 99}],
          "places": [{"name": "Làng biển", "kind": "underwater", "light": "dusk", "pieces": [{"model": "m3", "spot": "back", "size": 8}, {"model": "m77", "spot": "left", "size": 3}], "scatter": ["m3"]}],
          "shots": [{"place": "Làng biển", "speaker": "Gaya", "narration": "Gaya bơi vội về làng.", "cast": [{"who": "Gaya", "start": "off_left", "end": "left", "actions": ["surprised", "look_around"], "look_at": "Bé Cá"},
-                                                                                       {"who": "Bé Cá", "start": "right", "end": "right", "actions": ["wave"], "look_at": "Gaya"}], "camera": "two_shot", "focus": "", "pause": 9},
-                   {"place": "Làng biển", "speaker": "", "narration": "Đèn sáng lại rồi.", "cast": [{"who": "Gaya", "start": "center", "end": "center", "actions": ["cheer"], "look_at": "camera"}], "camera": "close", "focus": "Gaya", "pause": .5}]}
+                                                                                       {"who": "Bé Cá", "start": "right", "end": "right", "actions": ["wave"], "look_at": "Gaya"}], "things": [{"model": "m3", "spot": "front", "size": .6}, {"model": "m55", "spot": "left", "size": 1}], "camera": "two_shot", "focus": "", "pause": 9},
+                   {"place": "Làng biển", "speaker": "", "narration": "Đèn sáng lại rồi.", "cast": [{"who": "Gaya", "start": "center", "end": "center", "actions": ["cheer"], "look_at": "camera"}], "things": [], "camera": "close", "focus": "Gaya", "pause": .5}]}
 
 
 @pytest.fixture
@@ -126,6 +126,32 @@ def test_choreography():
     assert re.search(r"enum C \{ (.*), Count \}", cs)[1].split(", ") == acting.CHANNELS
     crowd = {"name": "x", "kind": "outdoor", "light": "day", "pieces": [{"model": 1, "spot": "back", "size": 9}, {"model": 2, "spot": "back", "size": 9}], "scatter": [3]}
     ps = acting.props(crowd, False); assert abs(ps[0]["z"] - ps[1]["z"]) > 1 and not [p for p in ps[2:] if abs(p["x"]) < 3.5 and p["z"] < 8]
+
+
+def test_framing():
+    """Feet on the ground, nobody sliced by the edge, the logo never over a face."""
+    i, N = {n: k for k, n in enumerate(acting.CHANNELS)}, len(acting.CHANNELS)
+    row = [0, 1, -10, 0, 1, 0, 36.0]; l, r, b, t = acting._seen(row, (1, 0, 0), .5, 0, 2, True)
+    assert l > 0 and abs((l + r) / 2 - 1 / (10 * .3249 * 9 / 16)) < .01 and abs(t + b) < 1e-6
+    rigs = {1: {**acting.plain_rig((.5, 1, .4)), "body": "mermaid"}, 2: {**acting.plain_rig((.5, 1, .4)), "body": "human"}}
+    bad = []
+    for cam in acting.Camera.__args__:
+        for tall in (True, False):
+            for spots in (("left", "right"), ("center", "right"), ("far_left", "right"), ("left", "back_right")):
+                a = act(start=spots[0], end=spots[0]); a["cast"][1].update(start=spots[1], end=spots[1]); a.update(camera=cam, focus="a" if cam in ("close", "medium", "push_in", "low_angle", "follow", "orbit") else "")
+                p = acting.perform(a, rigs, 3, tall); last = p["camera"][-7:]
+                assert max(p["cast"][0][i["y"]::N]) < .06 and min(p["cast"][0][i["y"]::N]) >= 0
+                for n, c in enumerate(p["cast"]):
+                    l, r, b, t = acting._seen(last, [c[-N + k] for k in range(3)], .4, 0, 1.6, tall) or (0, 0, 0, 0)
+                    seen = max(0, min(1, r) - max(-1, l)) / (r - l or 1)
+                    if (n == 1 or not a["focus"]) and .03 < seen < .9: bad.append((cam, tall, spots, n, round(seen, 2)))
+    assert len(bad) <= 4, bad
+    big = act(start="right", end="right"); big["cast"] = big["cast"][:1]; big.update(camera="medium", focus="a")
+    assert acting.perform(big, rigs, 3, False)["logo"] is True
+    t = act(); t["things"] = [{"model": 3, "spot": s, "size": .8} for s in ("front", "right")]
+    for x in (p := acting.perform(t, rigs, 3, False))["things"]:
+        assert all(((x["x"] - c[0]) ** 2 + (x["z"] - c[2]) ** 2) ** .5 > 1 for c in p["cast"])
+        l, r, *_ = acting._seen(p["camera"][-7:], (x["x"], 0, x["z"]), .4, 0, .4, False); assert -1.05 < l and r < 1.05
 
 
 def test_voices_and_lips(sea, tmp_path, monkeypatch):
