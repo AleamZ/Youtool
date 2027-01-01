@@ -164,7 +164,7 @@ def test_old_database(world, tmp_path, monkeypatch):
     old = tmp_path / "cu"
     old.mkdir()
     c = sqlite3.connect(old / "youtool.db")
-    c.executescript(db.SCHEMA.replace(", project_id INTEGER)", ")"))
+    c.executescript(db.SCHEMA.replace(", project_id INTEGER)", ")").replace(", project_id INTEGER, extra TEXT NOT NULL DEFAULT '{}')", ")"))
     c.execute("INSERT INTO channels(id,yt_id,title,token,created,is_main) VALUES(1,'UCa','A','x',1,1)")
     c.execute("INSERT INTO goals(text,created,channel_id) VALUES('Cũ',1,1)")
     c.commit()

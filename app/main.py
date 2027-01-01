@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import accounts, activity, ai, cast, chat, config, db, engine, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube, version
+from . import accounts, activity, ai, attach, cast, chat, config, db, engine, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube, version
 from . import models as offers
 
 STATIC = Path(__file__).with_name("static")
@@ -262,7 +262,12 @@ async def project_upload(pid: int, req: Request, name: str, logo: bool = False):
     """The file itself is the request body, so a long clip never sits in memory."""
     await run_in_threadpool(project.get, pid)
     cap = project.BIG["logo" if logo else project.kind_of(name)]
-    tmp, n = project.folder(pid) / f"tai-{secrets.token_hex(8)}", 0
+    return {"id": await _take_in(req, project.folder(pid), cap, lambda tmp: project.add_file(pid, tmp, name, logo))}
+
+
+async def _take_in(req: Request, folder: Path, cap: int, then):
+    """Write the request body to a temporary file, hand it to `then`, and leave nothing behind."""
+    tmp, n = folder / f"tai-{secrets.token_hex(8)}", 0
     try:
         with open(tmp, "wb") as f:
             async for part in req.stream():
@@ -270,7 +275,7 @@ async def project_upload(pid: int, req: Request, name: str, logo: bool = False):
                 if n > cap:
                     raise ValueError(f"File lớn quá {cap >> 20} MB")
                 await run_in_threadpool(f.write, part)
-        return {"id": await run_in_threadpool(project.add_file, pid, tmp, name, logo)}
+        return await run_in_threadpool(then, tmp)
     finally:
         for x in tmp.parent.glob(tmp.name + "*"):
             x.unlink(missing_ok=True)
@@ -463,8 +468,15 @@ def video_action(vid: int, action: str):
     return {"ok": True}
 
 
+class Ref(BaseModel):
+    t: str
+    id: int
+
+
 class Say(BaseModel):
-    text: str
+    text: str = ""
+    files: list[int] = []
+    refs: list[Ref] = []
 
 
 @web.get("/api/chat", dependencies=OWNER)
@@ -474,7 +486,34 @@ def chat_list(channel: int = 0, project: int = 0):
 
 @web.post("/api/chat", dependencies=OWNER)
 def chat_send(b: Say, channel: int = 0, project: int = 0):
-    return {"id": chat.send(b.text, channel, project)}
+    return {"id": chat.send(b.text, channel, project, b.files, [r.model_dump() for r in b.refs])}
+
+
+@web.get("/api/mentions", dependencies=OWNER)
+def mentions(q: str = "", project: int = 0, channel: int = 0):
+    return attach.find(q[:60], project)
+
+
+@web.post("/api/chat/files", dependencies=OWNER)
+async def chat_upload(req: Request, name: str):
+    cap = attach.BIG[attach.kind_of(name)]
+    return await _take_in(req, attach.folder(), cap, lambda tmp: attach.keep(tmp, name))
+
+
+@web.get("/api/chat/files/{fid}", dependencies=OWNER)
+def chat_file(fid: int, view: bool = False):
+    f = attach.file(fid)
+    if view:
+        if not (p := attach.picture(f)) or not p.is_file():
+            raise HTTPException(404)
+        return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+    return FileResponse(attach.path(f), filename=f["name"], headers={"X-Content-Type-Options": "nosniff"})
+
+
+@web.delete("/api/chat/files/{fid}", dependencies=OWNER)
+def chat_file_drop(fid: int):
+    attach.drop(fid)
+    return {"ok": True}
 
 
 class Answer(BaseModel):

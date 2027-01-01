@@ -79,6 +79,12 @@ Mỗi sản phẩm (ví dụ một game) là một dự án, gồm mô tả, kh�
 
 Nút **Chat với AI** có ở mọi trang. Nhắn bằng lời thường để thêm video, sửa kịch bản, đổi tiêu đề, giờ đăng, mục tiêu, lịch, tạm dừng, chạy tiếp hoặc hỏi tình hình. Mỗi lệnh hiện kết quả thật bên dưới câu trả lời. Duyệt đăng, hủy video, cho AI đọc thêm thư mục, chuyển sang công khai và tắt duyệt tay cần bạn bấm **Xác nhận**. Chat không đổi được khóa API và hạn mức chi tiêu. Mỗi tin nhắn tính vào hạn mức AI trong ngày, và chat vẫn dùng được khi hệ thống đang tạm dừng.
 
+Dưới ô nhắn có ba nút:
+
+- **Bộ não đang dùng:** hiện dịch vụ và model, bấm để đổi ngay. Lựa chọn này áp dụng cho mọi việc của YouTool. Dưới mỗi câu trả lời có ghi model đã trả lời.
+- **@:** nhắc tới dự án, video, nhân vật, tư liệu hoặc kênh để AI biết bạn nói về cái nào. Nhắc một dự án ở chat chung thì AI làm việc trong dự án đó.
+- **Kẹp giấy:** gửi ảnh, clip, PDF, Word, Excel và tệp chữ, tối đa 8 tệp một tin. Cũng có thể dán ảnh hoặc kéo tệp vào. Bảo AI lưu thì tệp vào Tư liệu của dự án.
+
 ## Thử trước, không cần key
 
 **Cài đặt › Bộ não AI**, chọn bộ não **Chạy thử, không cần key**. Thêm một mục tiêu rồi bấm **Bắt đầu chạy**. Phần mềm dựng một Shorts mẫu với tiếng thử và không đăng lên YouTube.

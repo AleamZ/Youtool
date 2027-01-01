@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -158,7 +159,16 @@ def service(provider: str) -> str:
     return which + "_plan" if which and config.get(which + "_auth") == "plan" else SERVICE[provider]
 
 
+heard = threading.local()  # .by: bộ não và model vừa trả lời trong luồng này
+
+
 def _once(provider, system, prompt, schema, note, images) -> str:
+    out = _tried(provider, system, prompt, schema, note, images)
+    heard.by = {"provider": provider, "model": codex_model() if provider == "codex" else own(provider, "model")}
+    return out
+
+
+def _tried(provider, system, prompt, schema, note, images) -> str:
     go, s = lambda: _call(provider, system, prompt, schema, note, *([images] if images else [])), service(provider)
     if s not in accounts.PLANS:
         if note != TEST:

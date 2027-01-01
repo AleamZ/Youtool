@@ -78,6 +78,7 @@ srv = ThreadingHTTPServer(("0.0.0.0", 0), Studio)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 os.environ.update(YOUTOOL_STUDIO=f"http://localhost:{srv.server_port}", YOUTOOL_YOUTUBE=f"http://localhost:{srv.server_port}", YOUTOOL_CHROME_HEADLESS="1")
 from app import config, db, engine, studio, youtube  # noqa: E402
+studio.STUDIO, studio.YOUTUBE, studio.HEADLESS, studio.STILL = os.environ["YOUTOOL_STUDIO"], os.environ["YOUTOOL_YOUTUBE"], True, 0.5  # tệp test khác có thể đã nạp studio trước
 
 
 @pytest.fixture

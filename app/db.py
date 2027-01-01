@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS jobs(
 CREATE INDEX IF NOT EXISTS jobs_due ON jobs(status, run_at);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts REAL NOT NULL, level TEXT NOT NULL, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, ts REAL NOT NULL, channel_id INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL,
-  text TEXT NOT NULL, actions TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT '', project_id INTEGER);  -- state: '' | working | error
+  text TEXT NOT NULL, actions TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT '', project_id INTEGER, extra TEXT NOT NULL DEFAULT '{}');  -- state: '' | working | error
+CREATE TABLE IF NOT EXISTS chat_files(id INTEGER PRIMARY KEY, chat_id INTEGER, name TEXT NOT NULL, kind TEXT NOT NULL, file TEXT NOT NULL, created REAL NOT NULL);  -- kind: image | clip | doc
 CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, ts REAL NOT NULL, day TEXT NOT NULL,
   provider TEXT NOT NULL, units REAL NOT NULL, usd REAL NOT NULL, note TEXT NOT NULL DEFAULT '', account INTEGER);
 CREATE TABLE IF NOT EXISTS accounts(       -- state: ok | empty (out of credit until `until`) | bad; tier: 'may' = the computer's own sign-in, 'free' or the plan's name
@@ -90,7 +91,7 @@ _migrating = threading.Lock()
 def _migrate(c: sqlite3.Connection) -> None:
     """Bring a database from before channels had campaigns of their own up to date."""
     cols = lambda t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")}
-    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat") and "handle" in cols("channels") and "rig" in cols("files") and "account" in cols("usage") and "tries" in cols("steps"):
+    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat") and "extra" in cols("chat") and "handle" in cols("channels") and "rig" in cols("files") and "account" in cols("usage") and "tries" in cols("steps"):
         return
     c.execute("BEGIN IMMEDIATE")
     try:
@@ -101,6 +102,8 @@ def _migrate(c: sqlite3.Connection) -> None:
                 c.execute(f"ALTER TABLE {t} ADD COLUMN project_id INTEGER")
         if "project_id" not in cols("chat"):
             c.execute("ALTER TABLE chat ADD COLUMN project_id INTEGER")
+        if "extra" not in cols("chat"):
+            c.execute("ALTER TABLE chat ADD COLUMN extra TEXT NOT NULL DEFAULT '{}'")
         for t in ("videos", "steps"):
             if "tries" not in cols(t):
                 c.execute(f"ALTER TABLE {t} ADD COLUMN tries INTEGER NOT NULL DEFAULT 0")

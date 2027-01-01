@@ -81,3 +81,46 @@ def test_rewrite_keeps_or_rebuilds(say, monkeypatch):
     db.run("UPDATE jobs SET status='running' WHERE kind='render'")
     s["scenes"].pop()
     with pytest.raises(ValueError, match="đang được dựng"): engine.rewrite(vid, "bớt cảnh")
+
+
+def test_files_and_mentions(say, web, monkeypatch, tmp_path):
+    import io
+    from PIL import Image
+    from app import attach
+    seen = []
+    def call(provider, system, prompt, schema, note, images=()):
+        seen.append(([str(p) for p in images], prompt))
+        r, *a = ts.pop(0)
+        return json.dumps({"reply": r, "actions": a})
+    monkeypatch.setattr(ai, "_call", call)
+    def go(text, *turns, **kw):
+        ts[:] = turns; seen.clear()
+        r = web.post("/api/chat", json={"text": text, **kw}); assert r.status_code == 200, r.text
+        for _ in range(200):
+            m = web.get("/api/chat").json()
+            if m[-1]["state"] != "working": return m
+            time.sleep(.05)
+    ts = []; b = io.BytesIO(); Image.new("RGBA", (3000, 60), (255, 0, 0, 0)).save(b, "PNG")
+    up = lambda name, data: web.post("/api/chat/files", params={"name": name}, content=data)
+    pic, doc = up("../ảnh.png", b.getvalue()).json(), up("so.csv", "a,b\n1,2\napi_key: sk-abcdefghijklmnop123".encode()).json()
+    assert pic["name"] == "ảnh.png" and pic["kind"] == "image" and not [f for f in attach.folder().iterdir() if f.name.startswith("tai-")]
+    for bad in (("a.png", b"x"), ("a.exe", b"x"), ("a.txt", b"  "), ("a.pdf", b"khong phai pdf"), ("a.mp4", b"x")): assert up(*bad).status_code == 400, bad
+    assert web.get(f"/api/chat/files/{pic['id']}?view=true").headers["content-type"] == "image/jpeg" and web.get(f"/api/chat/files/{doc['id']}?view=true").status_code == 404
+    # nhắc tới dự án trong chat chung: việc chạy trong dự án đó
+    pid = web.post("/api/projects", json={"name": "Ngọc Trai", "brief": "Game biển"}).json()["id"]
+    vid = db.insert("videos", title="Rùa đi học", status="planned", project_id=pid, channel_id=1, publish_at=time.time() + 9e5)
+    found = web.get("/api/mentions", params={"q": "ngoc"}).json(); assert [(x["t"], x["name"]) for x in found] == [("project", "Ngọc Trai")]
+    assert [x["t"] for x in web.get("/api/mentions", params={"q": "rua", "project": pid}).json()] == ["video"]
+    m = go("lưu ảnh này vào @Ngọc Trai, như @Rùa đi học", ("Làm đây", act("attach_save", id=pic["id"], text="bìa"), act("note_save", title="Ghi", text="chữ")), ("Xong.",), files=[pic["id"], doc["id"]],
+           refs=[{"t": "project", "id": pid}, {"t": "video", "id": vid}, {"t": "video", "id": 999}, {"t": "channel", "id": 1}])
+    assert [a["state"] for a in m[-1]["actions"]] == ["done", "done"], m
+    assert len(seen[0][0]) == 1 and "1 | 2" in seen[0][1] and "sk-abcdef" not in seen[0][1] and "Game biển" in seen[0][1] and "nhắc tới" in seen[0][1]
+    assert db.one("SELECT name,note FROM assets WHERE project_id=?", pid) == {"name": "ảnh.jpg", "note": "bìa"} and db.one("SELECT title FROM notes WHERE project_id=?", pid)["title"] == "Ghi"
+    assert [r["name"] for r in m[-2]["refs"]] == ["Ngọc Trai", "Rùa đi học"] and [f["name"] for f in m[-2]["files"]] == ["ảnh.png", "so.csv"] and m[-1]["by"]["provider"] == config.get("ai_provider")
+    go("nó màu gì?", ("Đỏ",)); assert len(seen[0][0]) == 1 and "gửi ở tin nhắn trước" in seen[0][1]  # câu hỏi tiếp vẫn thấy ảnh
+    assert web.post("/api/chat", json={"text": "x", "files": [pic["id"]]}).status_code == 400 and web.post("/api/chat", json={"text": ""}).status_code == 400
+    m = go("đọc", ("a", act("attach_read", id=doc["id"]), act("attach_read", id=9999)), ("b",)); assert "1 | 2" in seen[1][1] and m[-1]["actions"] == []
+    with pytest.raises(ValueError): attach.read(doc["id"], "project_id=77")  # tệp của cuộc trò chuyện khác
+    left = up("b.txt", b"chu").json(); db.run("UPDATE chat_files SET created=1 WHERE id=?", left["id"]); attach.sweep()
+    assert not db.one("SELECT 1 FROM chat_files WHERE id=?", left["id"]) and attach.path(attach.file(doc["id"])).exists()
+    assert go("", ("ok",), files=[up("c.txt", b"chu").json()["id"]])[-1]["text"] == "ok"

@@ -750,7 +750,8 @@ def save_report(body, f, ch):
 
 
 def job_cleanup(_):
-    from . import cast, local, project
+    from . import attach, cast, local, project
+    attach.sweep()
     project.sweep()
     cast.sweep()
     local.sweep()
