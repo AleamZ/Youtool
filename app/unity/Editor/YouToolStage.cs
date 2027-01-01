@@ -9,7 +9,7 @@ using UnityEngine.Rendering;
 
 public static class YouToolStage
 {
-    [Serializable] public class Actor { public string mesh, body; public float height, waist, neck, neckX, head; public float[] eyes, f; }
+    [Serializable] public class Actor { public string mesh, body; public float height, waist, neck, neckX, head; public float[] eyes, mouth, f; }
     [Serializable] public class Prop { public string mesh; public float x, y, z, yaw, size; }
     [Serializable] public class Look { public string place, sky, top, sun, shade, ambientTop, ambientLow, ground, groundDark; public float sunPower, sunYaw, sunPitch, caustic, rays, bubbles, fogFrom, fogTo; }
 
@@ -106,6 +106,8 @@ public static class YouToolStage
         Func<YouToolPuppet.C, float> g = c => p.a.f[at + (int)c];
         p.t.position = new Vector3(g(YouToolPuppet.C.x), g(YouToolPuppet.C.y), g(YouToolPuppet.C.z));
         p.t.rotation = Quaternion.Euler(0, g(YouToolPuppet.C.yaw), 0) * Quaternion.Euler(g(YouToolPuppet.C.pitch), 0, g(YouToolPuppet.C.roll));
+        float tall = 1 + g(YouToolPuppet.C.sq), thin = 1 / Mathf.Sqrt(tall);  // co giãn nhẹ, giữ nguyên thể tích
+        p.t.localScale = new Vector3(thin, tall, thin) * p.a.height;
         for (int i = 0; i < p.mesh.Length; i++)
         {
             Array.Copy(p.p.v, p.from[i], p.v[i], 0, p.v[i].Length);
@@ -114,6 +116,7 @@ public static class YouToolStage
             p.mesh[i].normals = p.n[i];
             p.mesh[i].bounds = new Bounds(Vector3.up * .5f, Vector3.one * 4);
             p.mats[i].SetFloat("_Lid", g(YouToolPuppet.C.lid));
+            p.mats[i].SetVector("_Talk", new Vector4(g(YouToolPuppet.C.talk), g(YouToolPuppet.C.open), g(YouToolPuppet.C.shape), g(YouToolPuppet.C.smile)));
             p.mats[i].SetVector("_Front", p.t.rotation * p.p.front);
         }
     }
@@ -141,7 +144,7 @@ public static class YouToolStage
             q.mesh.SetUVs(1, v.GetRange(p.from[i], q.v.Length));
             Show(q, p.t);
         }
-        p.p = new YouToolPuppet(v.ToArray(), n.ToArray(), Any(tua), Any(hair), Any(arm), a.body, a.waist, a.neck, a.neckX, a.head);
+        p.p = new YouToolPuppet(v.ToArray(), n.ToArray(), Any(tua), Any(hair), Any(arm), a.body, a.waist, a.neck, a.neckX, a.head, a.mouth);
         if (a.eyes != null && a.eyes.Length == 8)
         {
             float mid = 0, front = float.MinValue; int m = 0;
@@ -153,6 +156,7 @@ public static class YouToolStage
                 mat.SetVector("_EyeB", new Vector4(a.eyes[4], a.eyes[5], a.eyes[6], a.eyes[7]));
                 mat.SetFloat("_EyeZ", m > 0 ? Mathf.Lerp(mid / m, front, .25f) : 0);
                 mat.SetColor("_Skin", tone);
+                if (a.mouth != null && a.mouth.Length == 3) mat.SetVector("_Mouth", new Vector4(a.mouth[0], a.mouth[1], a.mouth[2], 0));
                 mat.SetVector("_Face", new Vector4((a.eyes[0] + a.eyes[4]) / 2, a.eyes[1] - a.head * .2f, a.head * .95f, 0));
             }
         }

@@ -18,12 +18,14 @@ SPOTS = {"center": (0, 0), "left": (-1.3, 0), "right": (1.3, 0), "far_left": (-3
 SET = {"center": (0, 6), "left": (-7, 4.5), "right": (7, 4.5), "back": (0, 14), "back_left": (-10, 12), "back_right": (10, 12), "far_left": (-18, 21), "far_right": (18, 21), "far": (0, 29)}
 Spot = Literal["center", "left", "right", "far_left", "far_right", "back", "back_left", "back_right", "off_left", "off_right", "off_back", "above"]
 Action = Literal["idle", "talk", "wave", "nod", "shake", "point", "cheer", "laugh", "surprised", "think", "sad", "sleep", "sing", "dance", "spin", "hug", "look_around"]
+Voice = Literal["girl", "boy", "woman", "man", "old_woman", "old_man", "creature"]
 Camera = Literal["wide", "two_shot", "medium", "close", "follow", "orbit", "push_in", "reveal", "low_angle", "high_angle"]
 
 
 class Role(M):
     name: str = Field(description="Tên nhân vật dùng trong truyện")
     model: str = Field(description="Mã mô hình trong dien_vien, ví dụ 'm12'")
+    voice: Voice = Field(description="Giọng nói hợp với ngoại hình và tính cách")
     height: float = Field(description="Chiều cao hoặc chiều dài, mét. Nhân vật chính 1.6, bạn nhỏ 0.6-1.2, cá voi 5-7")
 
 
@@ -51,7 +53,8 @@ class Acting(M):
 
 class Shot(M):
     place: str = Field(description="Tên một bối cảnh trong places")
-    narration: str = Field(description="Lời kể của cảnh, 1-3 câu")
+    speaker: str = Field(description="Tên nhân vật nói câu này, phải có trong cast. '' là người kể chuyện")
+    narration: str = Field(description="Đúng những gì được nói thành tiếng trong cảnh, 1-2 câu, của một người duy nhất. Không ghi tên người nói")
     cast: list[Acting] = Field(description="1-4 nhân vật có mặt")
     camera: Camera
     focus: str = Field(description="Tên nhân vật máy quay theo, '' là tất cả")
@@ -79,6 +82,8 @@ class Story(M):
                 raise ValueError(f"cảnh {i} thiếu lời kể")
             if not s.cast or len(s.cast) > 4 or any(a.who not in who or not a.actions for a in s.cast):
                 raise ValueError(f"cảnh {i}: cast cần 1-4 nhân vật có trong roles, mỗi nhân vật có ít nhất một cử chỉ")
+            if s.speaker and s.speaker not in [a.who for a in s.cast]:
+                raise ValueError(f"cảnh {i}: speaker '{s.speaker}' không có trong cast")
         return self
 
 
@@ -99,6 +104,9 @@ class Eyes(M):
     right_y: float
     half_w: float = Field(description="Nửa bề rộng một mắt, kể cả viền mi")
     half_h: float = Field(description="Nửa chiều cao một mắt, kể cả viền mi")
+    mouth_x: float = Field(description="Giữa miệng")
+    mouth_y: float
+    mouth_half: float = Field(description="Nửa bề rộng của miệng, 0 nếu không thấy miệng")
 
 
 # ---- dự án có diễn viên không ------------------------------------------------------
@@ -139,10 +147,12 @@ def prompt(v, p, lang) -> str:
     want = set(w for w in local._words(about) if len(w) > 2)
     hit = lambda x: -len(want & set(local._words(f"{x['rel'].rsplit('/', 1)[-1]} {x['name']} {x['what']}")))
     its.pop("mo_hinh_3d_trong_san_pham", None)
-    size = "5-8 cảnh, tổng lời kể 80-120 từ, dưới 55 giây" if v["format"] == "short" else "16-26 cảnh, tổng lời kể 450-800 từ"
+    size = "8-12 cảnh ngắn, tổng lời nói 80-120 từ, dưới 55 giây" if v["format"] == "short" else "20-30 cảnh, tổng lời nói 450-800 từ"
     return (f"Viết một phim ngắn 3D bằng {config.LANGS[lang]}: '{v['title']}'. Góc nhìn: {v['angle']}\nĐộ dài: {size}." + STYLE + engine.ABOUT
             + "Cách làm:\n- Chỉ dùng mô hình trong dien_vien làm roles và trong boi_canh làm pieces, scatter; ghi đúng mã.\n"
-              "- Có một người kể chuyện. Nhân vật không mấp máy môi, nên lời thoại đặt trong lời kể, ngắn, tự nhiên như kể cho bạn nghe.\n"
+              "- Nhân vật tự nói, miệng cử động theo lời. Phần lớn cảnh là lời thoại của nhân vật (speaker), mỗi cảnh một người nói, người kia đáp ở cảnh sau. Lời thoại ngắn, tự nhiên, đúng tính cách, có cảm xúc.\n"
+              "- Người kể chuyện (speaker '') chỉ dùng cho tối đa một phần ba số cảnh, khi cần dẫn chuyện.\n"
+              "- Người đang nói thường được quay cận hoặc trung, nhìn người nghe; người nghe phản ứng bằng cử chỉ.\n"
               "- Hành động phải thấy được trên hình: kể 'bơi tới' thì start khác end, kể 'vẫy tay' thì có wave, kể 'nhìn' thì có look_at. Đừng kể điều mà cử chỉ và bối cảnh không diễn được.\n"
               "- Cảnh đầu có chuyện xảy ra ngay, không giới thiệu. Đổi máy quay giữa các cảnh: toàn cảnh, hai người, cận mặt, đi theo.\n"
               "- Nhân vật giữ vị trí hợp lý giữa các cảnh liền nhau cùng bối cảnh. Hai nhân vật nói chuyện thì đứng left và right, nhìn nhau.\n"
@@ -166,7 +176,7 @@ def script(s: dict, pid) -> dict:
         i = _num(r["model"])
         if i not in have:  # AI ghi sai mã: lấy nhân vật cùng tên, không có thì nhân vật nổi bật chưa dùng
             i = next((k for k, x in have.items() if x["name"] and x["name"].lower() in r["name"].lower()), next((k for k in spare if k not in [z["model"] for z in roles.values()]), spare[0]))
-        roles[r["name"]] = {"name": r["name"], "model": i, "height": round(max(.15, min(12.0, r["height"])), 2)}
+        roles[r["name"]] = {"name": r["name"], "model": i, "height": round(max(.15, min(12.0, r["height"])), 2), "voice": r.get("voice", "woman")}
     places = {}
     for p in s["places"]:
         places[p["name"]] = {"name": p["name"], "kind": p["kind"], "light": p["light"], "pieces": [{"model": _num(x["model"]), "spot": x["spot"], "size": round(max(.3, min(24.0, x["size"])), 1)} for x in p["pieces"] if _num(x["model"]) in stuff][:8],
@@ -174,8 +184,9 @@ def script(s: dict, pid) -> dict:
     scenes = []
     for i, c in enumerate(s["shots"]):
         cast = {a["who"]: {**roles[a["who"]], **{k: a[k] for k in ("start", "end", "look_at")}, "actions": a["actions"][:3]} for a in c["cast"]}  # mỗi người một lần
+        says = c.get("speaker", "") if c.get("speaker", "") in cast else ""
         scenes.append({"narration": c["narration"], "visual": "act", "heading": c["place"][:60], "points": [], "stat": "", "bars": [], "objects": [], "video_prompt": "",
-                       "act": {"place": places[c["place"]], "cast": list(cast.values()), "camera": c["camera"], "focus": c["focus"], "pause": round(max(0.0, min(3.0, c["pause"])), 1), "n": i}})
+                       "act": {"place": places[c["place"]], "cast": list(cast.values()), "camera": c["camera"], "focus": c["focus"] or says, "speaker": says, "pause": round(max(0.0, min(3.0, c["pause"])), 1), "n": i}})
     return {"title": s["title"], "description": s["description"], "tags": s["tags"], "thumbnail_text": s["thumbnail_text"], "sources": [], "realistic_ai": False, "scenes": scenes, "story": s}
 
 
@@ -199,7 +210,7 @@ def _ruler(im: Image.Image) -> Image.Image:
 
 
 def plain_rig(size=(1, 1, 1)) -> dict:
-    return {"front": 0, "body": "other", "waist": .4, "neck": .6, "neckX": 0.0, "head": .2, "eyes": [], "size": list(size)}
+    return {"front": 0, "body": "other", "waist": .4, "neck": .6, "neckX": 0.0, "head": .2, "eyes": [], "mouth": [], "size": list(size)}
 
 
 def rig(pid, xid) -> dict:
@@ -208,8 +219,8 @@ def rig(pid, xid) -> dict:
     x = db.one("SELECT * FROM files WHERE id=? AND project_id=? AND kind='model'", xid, pid)
     if not x:
         raise ValueError(f"Dự án không có mô hình m{xid}")
-    if x["rig"]:
-        return json.loads(x["rig"])
+    if "mouth" in (old := db.loads(x["rig"], {})):  # bản đọc trước đây chưa có miệng thì đọc lại
+        return old
     shots, size = local.sides(x)
     tmp = db.DATA / "tam-anh"
     tmp.mkdir(exist_ok=True)
@@ -231,7 +242,7 @@ def rig(pid, xid) -> dict:
         if out["neck"] < out["waist"] + .08:
             out["neck"] = min(.9, out["waist"] + .2)
         if r.body in ("mermaid", "jelly", "human"):
-            out["eyes"] = _eyes(shots[n], out, full / tall, files, tmp / f"rig-{xid}-mat.jpg", x)
+            out["eyes"], out["mouth"] = _face(shots[n], out, full / tall, files, tmp / f"rig-{xid}-mat.jpg", x)
     finally:
         for f in files:
             f.unlink(missing_ok=True)
@@ -240,7 +251,7 @@ def rig(pid, xid) -> dict:
     return out
 
 
-def _eyes(im, r, scale, files, path, x) -> list[float]:
+def _face(im, r, scale, files, path, x) -> tuple[list, list]:
     """A second, closer look at the face, because blinking in the wrong place looks worse than not blinking."""
     from . import engine
     w = im.width
@@ -250,19 +261,21 @@ def _eyes(im, r, scale, files, path, x) -> list[float]:
     face = im.crop(box).resize((900, 900), Image.LANCZOS)
     _ruler(face).save(path, quality=92)
     files.append(path)
-    e = ai.ask(Eyes, engine.RULES, "Khuôn mặt một nhân vật 3D, có thước 0-100: số đỏ theo chiều ngang, số xanh theo chiều dọc tính từ dưới lên. Đọc thật sát tâm và kích thước của hai mắt. "
+    e = ai.ask(Eyes, engine.RULES, "Khuôn mặt một nhân vật 3D, có thước 0-100: số đỏ theo chiều ngang, số xanh theo chiều dọc tính từ dưới lên. Đọc thật sát tâm và kích thước của hai mắt và của miệng. "
                "left là mắt ở bên trái của hình. Mắt nhắm, bị che hay không rõ thì visible=false và các số là 0.\n" + engine.data({"ten": x["name"]}), "đọc mắt nhân vật", [path])
     if not e.visible or not 1 < e.half_w < 25 or not 1 < e.half_h < 25 or not 0 < e.left_x < e.right_x < 100 or abs(e.left_y - e.right_y) > 15:
-        return []
+        return [], []
     side = box[2] - box[0]
     px = lambda u: -((box[0] + u / 100 * side) / w - .5) * scale
     py = lambda u: (.5 - (box[1] + (1 - u / 100) * side) / w) * scale + .5
     rx, ry = e.half_w / 100 * side / w * scale * 1.08, e.half_h / 100 * side / w * scale * 1.08
-    return [px(e.left_x), py(e.left_y), rx, ry, px(e.right_x), py(e.right_y), rx, ry]
+    ok = 1 < e.mouth_half < 30 and e.left_x - e.half_w < e.mouth_x < e.right_x + e.half_w and 3 < e.mouth_y < min(e.left_y, e.right_y) - e.half_h * .5
+    eyes = [px(e.left_x), py(e.left_y), rx, ry, px(e.right_x), py(e.right_y), rx, ry]
+    return eyes, [px(e.mouth_x), py(e.mouth_y), max(.018, min(.07, e.mouth_half / 100 * side / w * scale))] if ok else []
 
 
 # ---- dàn cảnh: từng khung hình ------------------------------------------------------
-CHANNELS = "x y z yaw pitch roll sp sy sr hp hy hr lid amp phase lux luy luz lfx lfy lfz lw rux ruy ruz rfx rfy rfz rw".split()  # cùng thứ tự với YouToolPuppet.C
+CHANNELS = "x y z yaw pitch roll sp sy sr hp hy hr lid amp phase lux luy luz lfx lfy lfz lw rux ruy ruz rfx rfy rfz rw talk open shape smile sq hx hz tx".split()  # cùng thứ tự với YouToolPuppet.C
 SWIMS = ("mermaid", "jelly", "ray", "fish", "whale")
 LOOKS = {  # nước hoặc trời, đỉnh vòm, nắng, bóng, ánh nền trên và dưới, đất sáng và tối, độ nắng, vân nắng, tia nắng
     ("underwater", "day"): ("#2fa8cc", "#9fe6f0", "#fff4d6", "#b3a2d2", "#b9ecf7", "#f7e0d6", "#fbe0c6", "#d3b4bd", 1.1, .3, .26),
@@ -327,69 +340,82 @@ def props(place, tall) -> list[dict]:
     return [{k: round(v, 3) if isinstance(v, float) else v for k, v in p.items()} for p in out]
 
 
-def _arms(act, s, e, c):
-    """Where the upper arm and forearm point (outwards, up, forwards) while a gesture lasts."""
+def _hands(act, s):
+    """Where upper arm and forearm point (outwards, up, forwards) in a gesture: left arm, right arm."""
     sin = math.sin
-    L, R = {
-        "wave": (None, ((.7, .45, .3), (.25 + .38 * sin(9.5 * s), 1, .25))),
+    return {
+        "wave": (None, ((.7, .45, .3), (.25 + .42 * sin(8.5 * s), 1, .25))),
         "point": (None, ((.5, .1, .8), (.3, .15, 1))),
-        "cheer": (((.6, .8, .2), (.2 + .18 * sin(8 * s), 1, .1)),) * 2,
-        "talk": (((.45, -.6, .5), (.35 + .2 * sin(2.3 * s + 1), .1 + .35 * sin(2.7 * s + 2), .9)), ((.45, -.55, .5), (.35 + .25 * sin(2.3 * s), .2 + .4 * sin(3.1 * s), .9))),
+        "cheer": (((.6, .8 + .15 * sin(8 * s), .2), (.2 + .2 * sin(8 * s), 1, .1)),) * 2,
+        "talk": (((.45, -.6 + .15 * sin(1.9 * s), .5), (.35 + .25 * sin(2.3 * s + 1), .1 + .4 * sin(2.7 * s + 2), .9)), ((.45, -.5 + .2 * sin(1.7 * s + .6), .5), (.35 + .3 * sin(2.3 * s), .25 + .45 * sin(3.1 * s), .9))),
         "think": (None, ((.25, -.55, .6), (-.3, 1, .45))),
-        "laugh": (((.3, -.5, .6), (-.45, .1, .8)),) * 2,
+        "laugh": (((.3, -.5, .6), (-.45, .1 + .12 * sin(13 * s), .8)),) * 2,
         "surprised": (((.65, .05, .5), (.3, 1, .45)),) * 2,
-        "sing": (((.8, .1 + .1 * sin(1.6 * s), .5), (.7, .45, .6)),) * 2,
+        "sing": (((.8, .1 + .2 * sin(1.6 * s), .5), (.7, .45 + .2 * sin(1.6 * s - .5), .6)),) * 2,
         "hug": (((.35, 0, 1), (-.3, .12, 1)),) * 2,
         "dance": (((.7, .5 * sin(6.02 * s), .4), (.3, .7 + .5 * sin(6.02 * s), .4)), ((.7, -.5 * sin(6.02 * s), .4), (.3, .7 - .5 * sin(6.02 * s), .4))),
         "spin": (((.95, .2, .1), (.95, .35, .1)),) * 2,
     }.get(act, (None, None))
-    for side, pose in (("l", L), ("r", R)):
-        if pose:
-            for i, ax in enumerate("xyz"):
-                c[f"{side}u{ax}"], c[f"{side}f{ax}"] = pose[0][i], pose[1][i]
-            c[side + "w"] = e
 
 
 def _gesture(act, s, long, e, h, c):
+    """Adds one gesture to the numbers of one frame. Springs in `_animate` give it weight afterwards."""
     sin = math.sin
-    _arms(act, s, e, c)
+    def face(opened, shape, smile):  # miệng khi không nói
+        c["talk"], c["open"], c["shape"], c["smile"] = max(c["talk"], e), max(c["open"], e * max(0, opened)), shape, smile * e
     if act == "talk":
-        c["hp"] += e * (3 * sin(5.1 * s) + 2 * sin(3.3 * s)); c["hr"] += e * 4 * sin(1.9 * s); c["sy"] += e * 4 * sin(1.3 * s)
+        c["hp"] += e * (3 * sin(5.1 * s) + 2 * sin(3.3 * s)); c["hr"] += e * 4 * sin(1.9 * s); c["sy"] += e * 5 * sin(1.3 * s)
     elif act == "wave":
-        c["hr"] -= e * 7; c["sr"] -= e * 4
+        c["hr"] -= e * (7 + 3 * sin(4.2 * s)); c["sr"] -= e * (4 + 2 * sin(4.2 * s)); c["smile"] = .8 * e
     elif act == "nod":
-        c["hp"] += e * (6 + 11 * sin(6.5 * s)) * _ease(2.2 - s)
+        c["hp"] += e * (6 + 12 * sin(6.5 * s)) * _ease(2.2 - s); c["smile"] = .4 * e
     elif act == "shake":
-        c["hy"] += e * 20 * sin(7 * s) * _ease(2.4 - s)
+        c["hy"] += e * 22 * sin(7 * s) * _ease(2.4 - s)
     elif act == "cheer":
-        c["y"] += e * .14 * h * abs(sin(4.6 * s)); c["hp"] -= e * 8; c["sr"] += e * 4 * sin(4.6 * s)
+        c["y"] += e * .16 * h * abs(sin(4.6 * s)); c["hp"] -= e * 8; c["sr"] += e * 5 * sin(4.6 * s); face(.7 + .2 * sin(9 * s), .5, 1)
     elif act == "laugh":
-        c["hp"] += e * (-9 + 4 * sin(13 * s)); c["sp"] += e * (-4 + 3 * sin(13 * s)); c["y"] += e * .012 * h * sin(13 * s); c["lid"] = -e if e > .02 else c["lid"]  # âm: mắt cười
+        c["hp"] += e * (-9 + 5 * sin(13 * s)); c["sp"] += e * (-4 + 4 * sin(13 * s)); c["y"] += e * .012 * h * sin(13 * s); c["lid"] = -e if e > .02 else c["lid"]; face(.6 + .25 * sin(13 * s), .6, 1)  # mí âm: mắt cười
     elif act == "surprised":
         pop = math.exp(-2.2 * s)
-        c["y"] += e * .16 * h * sin(min(1, s / .5) * math.pi) * (s < .5); c["sp"] -= e * (4 + 8 * pop); c["hp"] -= e * (4 + 6 * pop); c["lid"] = 0
+        c["y"] += e * .16 * h * sin(min(1, s / .5) * math.pi) * (s < .5); c["sp"] -= e * (4 + 8 * pop); c["hp"] -= e * (4 + 6 * pop); c["lid"] = 0; face(.3 + .5 * pop, -.8, 0)
     elif act == "think":
-        c["hr"] += e * 9; c["hp"] -= e * 6; c["hy"] += e * 10 * sin(.9 * s)
+        c["hr"] += e * 9; c["hp"] -= e * 6; c["hy"] += e * 10 * sin(.9 * s); face(0, -.5, -.3)
     elif act == "sad":
-        c["hp"] += e * 17; c["sp"] += e * 9; c["y"] -= e * .03 * h; c["lid"] = max(c["lid"], e * .4)
+        c["hp"] += e * 17; c["sp"] += e * 9; c["y"] -= e * .03 * h; c["lid"] = max(c["lid"], e * .4); face(0, -.2, -1)
     elif act == "sleep":
-        c["lid"] = max(c["lid"], e); c["hp"] += e * (13 + 2 * sin(1.3 * s)); c["sp"] += e * (5 + 2 * sin(1.3 * s)); c["roll"] += e * 5 * sin(.6 * s)
+        c["lid"] = max(c["lid"], e); c["hp"] += e * (13 + 2 * sin(1.3 * s)); c["sp"] += e * (5 + 2 * sin(1.3 * s)); c["roll"] += e * 5 * sin(.6 * s); face(.12 + .1 * sin(1.3 * s), -.7, 0)
     elif act == "sing":
-        c["hr"] += e * 8 * sin(1.9 * s); c["hp"] -= e * 8; c["sr"] += e * 4 * sin(1.9 * s); c["y"] += e * .02 * h * sin(1.9 * s)
+        c["hr"] += e * 8 * sin(1.9 * s); c["hp"] -= e * 8; c["sr"] += e * 5 * sin(1.9 * s); c["y"] += e * .02 * h * sin(1.9 * s); face(.45 + .35 * sin(3.8 * s), .5 * sin(1.9 * s), .5)
     elif act == "dance":
         b = 2 * math.pi * 115 / 60 * s
-        c["sr"] += e * 10 * sin(b / 2); c["sy"] += e * 15 * sin(b / 4); c["hr"] -= e * 8 * sin(b / 2); c["y"] += e * .06 * h * abs(sin(b / 2)); c["roll"] += e * 5 * sin(b / 2)
+        c["sr"] += e * 12 * sin(b / 2); c["sy"] += e * 16 * sin(b / 4); c["hr"] -= e * 9 * sin(b / 2); c["y"] += e * .06 * h * abs(sin(b / 2)); c["roll"] += e * 5 * sin(b / 2); c["smile"] = e
     elif act == "spin":
         u = _ease(s / min(1.25, long))
-        c["yaw"] += 360 * u; c["y"] += .2 * h * sin(math.pi * u)
+        c["yaw"] += 360 * u; c["y"] += .2 * h * sin(math.pi * u); c["smile"] = e
     elif act == "hug":
-        c["sp"] += e * 8; c["hr"] += e * 7
+        c["sp"] += e * 8; c["hr"] += e * 7; c["smile"] = e
     elif act == "look_around":
         c["hy"] += e * 34 * sin(1.5 * s); c["sy"] += e * 9 * sin(1.5 * s - .3)
 
 
-def perform(act, rigs, secs, tall) -> dict:
-    """Frame-by-frame numbers for every actor and the camera. rigs: model number -> what `rig` returned."""
+class Spring:
+    """Follows a target like something with weight: starts late, overshoots a little (z < 1), and with r < 0 first leans the other way."""
+    def __init__(self, f, z, r=0.0):
+        w = 2 * math.pi * f
+        self.k1, self.k2, self.k3, self.y, self.v, self.x = z / (math.pi * f), 1 / (w * w), r * z / w, None, 0.0, 0.0
+
+    def __call__(self, x, dt):
+        if self.y is None:
+            self.y = self.x = x
+        k2 = max(self.k2, dt * dt / 2 + dt * self.k1 / 2, dt * self.k1)
+        dx, self.x = (x - self.x) / dt, x
+        self.y += dt * self.v
+        self.v += dt * (x + self.k3 * dx - self.y - self.k1 * self.v) / k2
+        return self.y
+
+
+def perform(act, rigs, secs, tall, lips=()) -> dict:
+    """Frame-by-frame numbers for every actor and the camera. rigs: model number -> what `rig` returned. lips: what `voice.lips` heard."""
     frames, dt, sea = max(2, math.ceil(secs * FILM)), 1 / FILM, act["place"]["kind"] == "underwater"
     k, rnd, cast = .48 if tall else 1, random.Random(act["n"] * 31 + len(act["cast"])), []
     used = {"start": [], "end": []}
@@ -421,60 +447,118 @@ def perform(act, rigs, secs, tall) -> dict:
     cam = _camera(act, cast, frames, secs, tall)
     by = {c["a"]["name"]: c for c in cast}
     for c in cast:
-        _animate(c, by, cam, frames, dt, secs, sea, rnd)
+        _animate(c, by, cam, frames, dt, secs, sea, rnd, lips, act.get("speaker", ""))
     return {"frames": frames, "camera": [round(v, 4) for row in cam for v in row], "cast": [[round(v, 4) for v in c["f"]] for c in cast]}
 
 
-def _animate(c, by, cam, frames, dt, secs, sea, rnd):
+def _animate(c, by, cam, frames, dt, secs, sea, rnd, lips, speaker):
     a, g, h = c["a"], c["g"], c["h"]
-    swim, human = g["body"] in SWIMS, g["body"] in ("mermaid", "jelly", "human")
+    swim, human, sin = g["body"] in SWIMS, g["body"] in ("mermaid", "jelly", "human"), math.sin
+    speaks = bool(lips) and a["name"] == speaker
     acts = a["actions"] if c["acts"][1] - c["acts"][0] > .6 else a["actions"][:1]
+    if speaks:
+        acts = ["talk" if x == "idle" else x for x in acts]
     part = (c["acts"][1] - c["acts"][0]) / len(acts)
-    friend = by.get(a["look_at"]) if a["look_at"] != a["name"] else None
+    friend = by.get(a["look_at"] or speaker) if (a["look_at"] or speaker) != a["name"] else None
     blink, lids = rnd.uniform(.6, 2.2), []
     while blink < secs + 1:
         lids.append(blink)
         blink += .32 if rnd.random() < .2 else rnd.uniform(2.4, 4.8)
-    yaw = None
-    spun, turn, head, flow, phase = 0.0, 0.0, [0.0, 0.0], 0.0, c["phase"]
+    lids += [c["acts"][0] + i * part for i in range(1, len(acts))]  # đổi cử chỉ thì hay chớp mắt
+    glance, at = [], 0.0  # đầu không bao giờ đứng yên hẳn: cứ một lúc lại nhìn lệch đi một chút
+    while at < secs + 1:
+        at += rnd.uniform(.9, 2.6)
+        glance.append((at, rnd.uniform(-7, 7), rnd.uniform(-3, 4)))
+    nods = [rnd.uniform(.5, 1.6) + 2.3 * i + rnd.uniform(0, .8) for i in range(int(secs / 2.3) + 1)] if lips and not speaks else []  # người nghe gật gù
+    wob = [rnd.uniform(0, 6.28) for _ in range(4)]
+    drift = lambda t, k: .55 * sin(.83 * t + wob[k]) + .3 * sin(1.37 * t + 2.1 * wob[k]) + .15 * sin(2.41 * t + .7 * wob[k])
+    S = {**{k: Spring(2.3, .62, -.35) for k in ("sp", "sy", "sr", "roll")}, **{k: Spring(2.9, .6) for k in ("hp", "hy", "hr")}, "y": Spring(3.4, .55, -.5), "yaw": Spring(2.6, .75),
+         **{s + "u" + k: Spring(2.8, .68) for s in "lr" for k in "xyz"}, **{s + "f" + k: Spring(2.5, .5) for s in "lr" for k in "xyz"}, **{s + "w": Spring(2.2, 1.0) for s in "lr"}}
+    turnS, leanS, hairX, hairZ, tailS, squash, beatS = Spring(1.15, .85), Spring(1.2, .6), Spring(1.5, .32), Spring(1.3, .38), Spring(1.0, .45), Spring(3.2, .35), Spring(1.7, .7)
+    lookY, lookP = Spring(1.1, .8), Spring(1.0, .8)
+    hands, want, head, flow, phase, was, calm, headWas, dirWas = {}, None, [0.0, 0.0], 0.0, c["phase"], None, 0.0, None, None
     for f in range(frames):
         t, (x, y, z), nxt = f * dt, c["path"][f], c["path"][f + 1]
         v = [(b - q) / dt for q, b in zip((x, y, z), nxt)]
         fast = math.hypot(v[0], v[2])
-        o = dict.fromkeys(CHANNELS, 0.0)
+        o, q = dict.fromkeys(CHANNELS, 0.0), dict.fromkeys(CHANNELS, 0.0)  # q: phần cử chỉ, qua lò xo rồi mới cộng vào
         eye = cam[f][:3]
         face = math.degrees(math.atan2(eye[0] - x, eye[2] - z))
         to = friend["path"][f] if friend else None
         rest = face + _clamp(_wrap(math.degrees(math.atan2(to[0] - x, to[2] - z)) - face), -70, 70) * .35 if to else face  # nhìn nhau nhưng vẫn để khán giả thấy mặt
         go = math.degrees(math.atan2(v[0], v[2])) if fast > .05 else rest
-        want = rest + _wrap(go - rest) * _ease(fast / 1.1)
-        yaw = want if yaw is None else yaw
-        step = _wrap(want - yaw) * min(1, 6 * dt)
-        yaw += step
-        turn += (step / dt - turn) * min(1, 5 * dt)
+        aim = rest + _wrap(go - rest) * _ease(fast / 1.1)
+        want = aim if want is None else want + _wrap(aim - want)
+        yaw = turnS(want, dt)
+        turn = turnS.v if f else 0.0
+        push, was = 0.0 if was is None else (fast - was) / dt, fast
+        lean = leanS(_clamp(push * 2.4, -16, 16), dt)  # lấy đà thì chúi, hãm lại thì ngả ra sau
         flow += (_clamp(fast / 3, 0, 1) - flow) * min(1, 5 * dt)
         o["x"], o["y"], o["z"] = x, y, z
-        breathe = math.sin(1.05 * t + c["phase"])
         if swim or sea:
-            phase += dt * {"jelly": 2.2 + 3.6 * flow, "fish": 3.4 + 6 * flow, "whale": 1.6 + 2 * flow, "ray": 1.6 + 2.7 * flow}.get(g["body"], 2 + 3.6 * flow)
-            o["y"] += (.014 + .012 * flow) * h * math.sin(1.25 * t + c["phase"])
-            o["pitch"] = {"mermaid": 34, "jelly": 20, "human": 30}.get(g["body"], 0) * flow - _clamp(v[1] * 2.4, -22, 22) * (1 if not human else .4)
-            o["roll"] = -_clamp(turn * .07, -18, 18)
+            phase += dt * {"jelly": 2.2 + 3.6 * flow, "fish": 3.4 + 6 * flow, "whale": 1.6 + 2 * flow, "ray": 1.6 + 2.7 * flow}.get(g["body"], 2 + 4.2 * flow)
+            o["y"] += (.016 * sin(1.25 * t + c["phase"]) + .02 * flow * sin(phase + .6)) * h
+            o["pitch"] = {"mermaid": 34, "jelly": 20, "human": 30}.get(g["body"], 0) * flow - _clamp(v[1] * 2.4, -22, 22) * (1 if not human else .4) + lean * (.6 if human else .3)
+            o["roll"] = -_clamp(turn * .09, -20, 20)
             o["amp"] = (17 if g["body"] != "human" else 9) * (1 + flow)
+            if human:  # sóng bơi truyền từ ngực xuống đuôi, đầu giữ ngược lại cho vững
+                o["sp"] += (1.2 + 6 * flow) * sin(phase + 1.1); o["hp"] -= (.8 + 4.5 * flow) * sin(phase + .8)
         else:
             phase += dt * (1.05 + 7.5 * flow)
             o["amp"] = 30 * flow
-            o["y"] += .035 * h * abs(math.sin(phase)) * flow + (.05 * h * abs(math.sin(phase)) * flow if g["body"] == "other" else 0)
-            o["roll"] = 3 * math.sin(phase) * flow
+            o["y"] += .035 * h * abs(sin(phase)) * flow + (.05 * h * abs(sin(phase)) * flow if g["body"] == "other" else 0)
+            o["roll"] = 3 * sin(phase) * flow + 1.6 * drift(t, 3) * (1 - flow)
+            o["pitch"] = lean * .5
+            o["sy"] += 7 * flow * sin(phase); o["hy"] -= 5 * flow * sin(phase)
         o["phase"] = phase
-        o["sp"], o["sr"] = 1.5 * breathe, 1.6 * math.sin(.8 * t + c["phase"])
-        o["hp"], o["hr"] = -.7 * o["pitch"] * human + 1.5 * math.sin(.9 * t + 1), 2 * math.sin(.7 * t + c["phase"])
+        o["sp"] += 1.5 * sin(1.45 * t + c["phase"]) + lean * .4; o["sr"] += 2.6 * drift(t, 0); o["sy"] += 3 * drift(t, 1)
+        o["hp"] += -.7 * o["pitch"] * human + 1.8 * drift(t, 2); o["hr"] += 2.6 * drift(t + .4, 0) - o["roll"] * .4 * human
         o["lid"] = max([min(1, max(0, 1 - (abs(t - b) - .03) / .09)) for b in lids if abs(t - b) < .2] + [0])
+        gy, gp = next(((p, r) for when, p, r in glance if t < when), (0, 0))
+        o["hy"] += lookY(gy, dt) * (1 - flow); o["hp"] += lookP(gp, dt); q["hp"] += sum(9 * _bell(t, n, n + .5, .25) for n in nods)
+        q["lid"], lifted = o["lid"], {"l": 0.0, "r": 0.0}
         for i, name in enumerate(acts):
             s = t - c["acts"][0] - i * part
-            if 0 <= s < part:
-                _gesture(name, s, part, _bell(s, 0, part), h, o)
+            last = i == len(acts) - 1
+            if 0 <= s < part + (0 if last else .55):
+                e = _bell(s, 0, part)
+                if s < part:
+                    _gesture(name, s, part, e, h, q)
+                for side, pose in zip("lr", _hands(name, s)):  # tay nối thẳng từ cử chỉ này sang cử chỉ sau, không buông xuống giữa chừng
+                    if pose:
+                        lifted[side] = max(lifted[side], _bell(s, 0, part if last else part + .55))
+                        if s < part:
+                            hands[side] = pose
+            elif name == "spin" and s >= part:
+                q["yaw"] += 360
+        o["lid"] = q.pop("lid")
+        spoken = lips[f] if speaks and f < len(lips) else None
+        if speaks:
+            loud = spoken[0] if spoken else 0.0
+            calm += (loud - calm) * min(1, 2.5 * dt)
+            beat = beatS(_clamp(loud - calm, -.5, .6), dt)  # nhấn đầu, thân và tay theo nhịp câu nói
+            o["hp"] += 13 * beat; o["sp"] += 5 * beat; o["hr"] += 3 * beat * sin(1.1 * t)
+            still = spoken[2] if spoken else 0.0
+            for k, val in (("open", loud), ("shape", spoken[1] if spoken else 0.0)):
+                q[k] += (val - q[k]) * still
+            q["talk"] = max(q["talk"], still)
+            q["smile"] = q["smile"] * .7 + .15
+        for side in "lr":
+            q[side + "w"] = lifted[side]
+            if side in hands:
+                up, fore = hands[side]
+                for k, u, w in zip("xyz", up, fore):
+                    q[side + "u" + k], q[side + "f" + k] = S[side + "u" + k](u, dt), S[side + "f" + k](w + (.35 * beat if speaks and k == "y" else 0), dt)
+            o[side + "w"] = _clamp(S[side + "w"](q[side + "w"], dt), 0, 1)
+        for k in ("sp", "sy", "sr", "hp", "hy", "hr", "roll", "y", "yaw"):
+            o[k] += S[k](q[k], dt)
+        for k in ("talk", "open", "shape", "smile", *(s + p + ax for s in "lr" for p in "uf" for ax in "xyz")):
+            o[k] = q[k]
+        o["open"], o["talk"] = _clamp(o["open"], 0, 1), _clamp(o["talk"], 0, 1)
         o["yaw"] += yaw
+        if not sea and a["start"] != "above" and a["end"] != "above":
+            o["y"] = max(o["y"], 0.0)
+        o["sq"] = _clamp(squash(_clamp(S["y"].v / h * .09, -.08, .08), dt) + .006 * sin(1.45 * t + c["phase"]), -.1, .1)
         if human:  # đầu và mắt hướng về người đang nhìn
             tx, ty, tz = (to[0], to[1] + friend["h"] * .7, to[2]) if to else eye if a["look_at"] == "camera" or fast < .4 else (x + v[0], y + h * .7, z + v[2])
             hy = _clamp(_wrap(math.degrees(math.atan2(tx - x, tz - z)) - yaw), -32, 32)
@@ -484,6 +568,16 @@ def _animate(c, by, cam, frames, dt, secs, sea, rnd):
             o["hy"] += head[0] * .8
             o["sy"] += head[0] * .15
             o["hp"] += head[1] * .8
+        # tóc và đuôi đi sau thân: bị kéo lại khi quay, khi lao tới, rồi đung đưa cho hết đà
+        side, nod = o["yaw"] + o["sy"] + o["hy"] + o["hr"], o["hp"] + o["sp"] + o["pitch"]
+        spin, tip = (0.0, 0.0) if headWas is None else ((side - headWas[0]) / dt, (nod - headWas[1]) / dt)
+        headWas = side, nod
+        o["hx"] = _clamp(hairX(_clamp(-spin * .0011, -.13, .13), dt), -.16, .16)
+        o["hz"] = _clamp(hairZ(_clamp(-tip * .0009 - .045 * fast * (1 if sea else .5) - S["y"].v / h * .02, -.15, .1), dt), -.2, .14)
+        whole = o["yaw"] + o["sy"] * .5
+        o["tx"] = _clamp(tailS(_clamp(((whole - dirWas) / dt if dirWas is not None else 0) * .14, -34, 34), dt), -45, 45)
+        dirWas = whole
+        o["hy"], o["hp"] = _clamp(o["hy"], -70, 70), _clamp(o["hp"], -50, 50)
         c["f"] += [o[n] for n in CHANNELS]
 
 

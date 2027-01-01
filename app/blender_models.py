@@ -50,9 +50,10 @@ def paint(tex=None, color=None, layer=None, emit=False):
 
 def own_image(m):
     """The colour picture a file brings along itself, when it can really be opened."""
-    for n in m.node_tree.nodes if m and m.node_tree else []:
-        if n.type == "TEX_IMAGE" and n.image and n.image.size[0] > 1 and any(l.to_socket.name == "Base Color" for o in n.outputs for l in o.links):
-            return n.image
+    for want in ("Base Color", "Emission Color", "Emission"):  # mô hình không cần đèn để màu ở phần phát sáng, màu nền là đen
+        for n in m.node_tree.nodes if m and m.node_tree else []:
+            if n.type == "TEX_IMAGE" and n.image and n.image.size[0] > 1 and any(l.to_socket.name == want for o in n.outputs for l in o.links):
+                return n.image
 
 
 def own_color(m):

@@ -8,15 +8,15 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from app import acting, ai, config, db, engine, local, main, media, project, unity
+from app import acting, ai, config, db, engine, local, main, media, project, unity, voice
 from test_unity import FAKE
 
 STORY = {"title": "Đèn lồng tắt mất rồi", "description": "Gaya đi tìm ánh sáng", "tags": ["game"], "thumbnail_text": "Ai tắt đèn?",
-         "roles": [{"name": "Gaya", "model": "m1", "height": 1.6}, {"name": "Bé Cá", "model": "m999", "height": 99}],
+         "roles": [{"name": "Gaya", "model": "m1", "voice": "girl", "height": 1.6}, {"name": "Bé Cá", "model": "m999", "voice": "creature", "height": 99}],
          "places": [{"name": "Làng biển", "kind": "underwater", "light": "dusk", "pieces": [{"model": "m3", "spot": "back", "size": 8}, {"model": "m77", "spot": "left", "size": 3}], "scatter": ["m3"]}],
-         "shots": [{"place": "Làng biển", "narration": "Gaya bơi vội về làng.", "cast": [{"who": "Gaya", "start": "off_left", "end": "left", "actions": ["surprised", "look_around"], "look_at": "Bé Cá"},
+         "shots": [{"place": "Làng biển", "speaker": "Gaya", "narration": "Gaya bơi vội về làng.", "cast": [{"who": "Gaya", "start": "off_left", "end": "left", "actions": ["surprised", "look_around"], "look_at": "Bé Cá"},
                                                                                        {"who": "Bé Cá", "start": "right", "end": "right", "actions": ["wave"], "look_at": "Gaya"}], "camera": "two_shot", "focus": "", "pause": 9},
-                   {"place": "Làng biển", "narration": "Đèn sáng lại rồi.", "cast": [{"who": "Gaya", "start": "center", "end": "center", "actions": ["cheer"], "look_at": "camera"}], "camera": "close", "focus": "Gaya", "pause": .5}]}
+                   {"place": "Làng biển", "speaker": "", "narration": "Đèn sáng lại rồi.", "cast": [{"who": "Gaya", "start": "center", "end": "center", "actions": ["cheer"], "look_at": "camera"}], "camera": "close", "focus": "Gaya", "pause": .5}]}
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def sea(world, tmp_path, monkeypatch):
         if "truyện" in note: return json.dumps(STORY)
         if note == "duyệt nội dung": return json.dumps({"ok": True, "score": 90, "issues": []})
         if note == "đọc dáng nhân vật": return json.dumps({"front": 2, "body": "mermaid", "waist": 40, "neck": 62, "head_x": 50, "head_half": 15})
-        return json.dumps({"visible": True, "left_x": 35, "left_y": 50, "right_x": 65, "right_y": 50, "half_w": 8, "half_h": 8})
+        return json.dumps({"visible": True, "left_x": 35, "left_y": 50, "right_x": 65, "right_y": 50, "half_w": 8, "half_h": 8, "mouth_x": 50, "mouth_y": 30, "mouth_half": 6})
     config.put("ai_provider", "anthropic"); config.put("ai_research", False); monkeypatch.setattr(ai, "_call", call)
     pid = project.create("Pearl", "Game nuôi tiên cá")
     fo = db.insert("folders", project_id=pid, path=str(tmp_path))
@@ -59,9 +59,11 @@ def test_story_becomes_a_script(sea, monkeypatch):
     a = s["scenes"][0]["act"]; assert [c["model"] for c in a["cast"]] == [1, 2] and a["cast"][1]["height"] == 12 and a["pause"] == 3  # mã sai được thay, số quá đà bị chặn
     assert [x["model"] for x in a["place"]["pieces"]] == [3]
     want = next(q for n, q, _ in asked if n == "truyện 3D"); assert '"ma": "m1"' in want and "character" in want
-    r = json.loads(db.one("SELECT rig FROM files WHERE id=1")["rig"]); assert r["front"] == 2 and r["body"] == "mermaid" and abs(r["waist"] - .4) < .01 and len(r["eyes"]) == 8
+    r = json.loads(db.one("SELECT rig FROM files WHERE id=1")["rig"]); assert r["front"] == 2 and r["body"] == "mermaid" and abs(r["waist"] - .4) < .01 and len(r["eyes"]) == 8 and len(r["mouth"]) == 3 and r["mouth"][1] < r["eyes"][1]
     assert r["eyes"][0] > r["eyes"][4] and .6 < r["eyes"][1] < .95 and db.one("SELECT turn FROM files WHERE id=1")["turn"] == 180
     n = len(asked); acting.rig(pid, 1); assert len(asked) == n  # chỉ đọc dáng một lần
+    del r["mouth"]; db.update("files", 1, rig=json.dumps(r)); assert acting.rig(pid, 1)["mouth"]  # bản đọc cũ chưa có miệng thì đọc lại
+    assert a["speaker"] == "Gaya" and a["cast"][0]["voice"] == "girl" and s["scenes"][1]["act"]["speaker"] == ""
     # chủ kênh sửa lời rồi yêu cầu sửa truyện: bản gửi AI có lời mới
     e = {k: s[k] for k in ("title", "description", "tags", "thumbnail_text")}; engine.edit_video(vid, "", {**e, "scenes": [{"narration": "Lời mới của tôi."}, {}]})
     assert "Đã sửa truyện" in engine.rewrite(vid, "vui hơn") and any("Lời mới của tôi." in q for m, q, _ in asked if m == "truyện 3D")
@@ -96,10 +98,32 @@ def test_choreography():
                 assert all(0 <= x <= 1 for x in f[i["rw"]::N] + f[i["lw"]::N]) and all(-1 <= x <= 1 for x in f[i["lid"]::N]) and max(map(abs, f[i["hy"]::N])) < 90
     r = acting.perform(act(actions=["wave"]), rigs, 4, True); assert max(r["cast"][0][i["rw"]::N]) > .95 and max(r["cast"][0][i["lw"]::N]) == 0
     assert acting.perform(act(), rigs, 4, True) == acting.perform(act(), rigs, 4, True)  # cùng dữ liệu thì cùng hình, để dùng lại clip
+    talk = lambda who: acting.perform({**act(actions=["talk"]), "speaker": who}, rigs, 4, True, [(.9, .5, 1)] * 60)["cast"]
+    for k, other in (("a", 1), ("b", 0)):  # chỉ người đang nói mở miệng, nói xong thì ngậm lại
+        c = talk(k); assert max(c[1 - other][i["open"]::N]) > .8 and max(c[other][i["open"]::N]) == 0 and c[1 - other][i["talk"]::N][-1] == 0
     cs = Path(unity.HERE / "Editor/YouToolPuppet.cs").read_text(encoding="utf-8")
     assert re.search(r"enum C \{ (.*), Count \}", cs)[1].split(", ") == acting.CHANNELS
     crowd = {"name": "x", "kind": "outdoor", "light": "day", "pieces": [{"model": 1, "spot": "back", "size": 9}, {"model": 2, "spot": "back", "size": 9}], "scatter": [3]}
     ps = acting.props(crowd, False); assert abs(ps[0]["z"] - ps[1]["z"]) > 1 and not [p for p in ps[2:] if abs(p["x"]) < 3.5 and p["z"] < 8]
+
+
+def test_voices_and_lips(sea, tmp_path, monkeypatch):
+    import subprocess
+    pid, _, _ = sea
+    config.put("elevenlabs_key", "k"); config.put("voices", {"vi": "TELL"})
+    have = [{"id": "TELL", "labels": {"gender": "female"}, "langs": []}, {"id": "MAN", "labels": {"gender": "male", "age": "young"}, "langs": ["vi"]}, {"id": "GIRL", "labels": {"gender": "female", "age": "young"}, "langs": []}]
+    monkeypatch.setattr(voice, "list_voices", lambda: have)
+    s = acting.script(STORY, pid); got = voice.casting(s, "vi", pid); assert list(got) == ["Gaya"] and got["Gaya"]["id"] == "GIRL"
+    have.append({"id": "BEST", "labels": {"gender": "female", "age": "young", "language": "vi"}, "langs": ["vi"]}); assert voice.casting(s, "vi", pid) == got  # đã chọn thì giữ nguyên giọng
+    def broken(): raise voice.VoiceError("không có quyền")
+    monkeypatch.setattr(voice, "list_voices", broken); config.put("voices", {"vi": "TELL", "en": "TELL"}); assert voice.casting(s, "en", pid)["Gaya"] == {"id": "TELL", "pitch": 1.2}
+    project.save(pid, "Pearl", style="story"); assert json.loads(project.get(pid)["settings"])["giong"]["vi"]["1"]["id"] == "GIRL"
+    f = tmp_path / "x.mp3"  # một giây im lặng, một giây có tiếng, một giây im lặng
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=f=200:d=1", "-af", "adelay=1000,apad=pad_dur=1", str(f)], check=True)
+    m = voice.lips(f, [(1, 2, "uuuu iiii")], 30)
+    assert max(x[0] for x in m[:25]) == 0 and max(x[0] for x in m[35:55]) > .25 and m[-1][2] == 0 and max(x[0] for x in m[75:]) < .05
+    assert min(x[1] for x in m[32:46]) < -.5 and max(x[1] for x in m[50:60]) > .4  # u chu môi, i bè ngang
+    f.with_suffix(".lips").write_text('[[1, "a"]]'); assert max(x[0] for x in voice.lips(f, [], 30)) > .8
 
 
 @pytest.mark.skipif(not shutil.which("blender"), reason="cần Blender")

@@ -7,7 +7,7 @@ using UnityEngine;
 public class YouToolPuppet
 {
     // cùng thứ tự với CHANNELS trong acting.py
-    public enum C { x, y, z, yaw, pitch, roll, sp, sy, sr, hp, hy, hr, lid, amp, phase, lux, luy, luz, lfx, lfy, lfz, lw, rux, ruy, ruz, rfx, rfy, rfz, rw, Count }
+    public enum C { x, y, z, yaw, pitch, roll, sp, sy, sr, hp, hy, hr, lid, amp, phase, lux, luy, luz, lfx, lfy, lfz, lw, rux, ruy, ruz, rfx, rfy, rfz, rw, talk, open, shape, smile, sq, hx, hz, tx, Count }
 
     const int Joints = 48;
     public Vector3 front = Vector3.forward;  // hướng mặt sau khi xoay đầu và lưng
@@ -18,14 +18,16 @@ public class YouToolPuppet
     readonly float waist, neck, neckX, head, tail0, tail1;
     readonly Vector3 axis;  // tâm thân ở eo
     readonly sbyte[] which;  // đỉnh thuộc tay nào: -1 không phải tay, 0 trái, 1 phải
+    readonly Vector3 mouth;  // giữa miệng; z là nửa bề rộng, 0 là không biết
     readonly Arm[] arms = new Arm[2];  // 0 trái (-x), 1 phải (+x)
 
     class Arm { public Vector3 s, e, h; public float len; public bool on, busy; public Quaternion up = Quaternion.identity, fore = Quaternion.identity; public Vector3 e1; }
 
-    public YouToolPuppet(Vector3[] rest, Vector3[] restN, float[] tua, float[] hair, float[] arm, string body, float waist, float neck, float neckX, float head)
+    public YouToolPuppet(Vector3[] rest, Vector3[] restN, float[] tua, float[] hair, float[] arm, string body, float waist, float neck, float neckX, float head, float[] mouth = null)
     {
         this.rest = rest; this.restN = restN; this.tua = tua; this.hair = hair; this.arm = arm;
         this.body = body; this.waist = waist; this.neck = neck; this.neckX = neckX; this.head = Mathf.Max(.05f, head);
+        if (mouth != null && mouth.Length == 3) this.mouth = new Vector3(mouth[0], mouth[1], mouth[2]);
         v = new Vector3[rest.Length]; n = new Vector3[rest.Length];
         Vector3 sum = Vector3.zero; int many = 0;
         tail0 = float.MinValue; tail1 = float.MaxValue;
@@ -96,8 +98,11 @@ public class YouToolPuppet
         // cử chỉ một tay thì dùng tay trống; tay cầm đồ chỉ nhúc nhích để món đồ không quăng ngang mặt
         bool one = other.on && a.busy != other.busy && (f[k + 6] > 0) != (f[k2 + 6] > 0);
         if (one) { if (a.busy) k = -1; else if (f[k + 6] <= 0) k = k2; }
-        float w = k < 0 ? 0 : f[k + 6] * (a.busy ? .25f : 1), sway = Mathf.Sin(f[at + (int)C.phase] * .6f + side) * 5;
-        Quaternion idle = Quaternion.Euler(sway, 0, 0);
+        float w = k < 0 ? 0 : f[k + 6] * (a.busy ? .25f : 1), ph = f[at + (int)C.phase];
+        // đi bộ thì tay vung ngược chân, còn lại đung đưa nhẹ
+        float sway = body == "human" && f[at + (int)C.pitch] < 12 ? Mathf.Sin(ph) * side * f[at + (int)C.amp] * .8f + 2 * side : Mathf.Sin(ph * .6f + side) * 6;
+        float lag = f[at + (int)C.tx] * .22f;
+        Quaternion idle = Quaternion.Euler(sway, 0, lag);
         a.up = a.fore = idle;
         if (w > .001f)
         {
@@ -116,7 +121,7 @@ public class YouToolPuppet
     {
         int at = frame * (int)C.Count;
         Func<C, float> g = c => f[at + (int)c];
-        float amp = g(C.amp), ph = g(C.phase);
+        float amp = g(C.amp), ph = g(C.phase), hx = g(C.hx), hz = g(C.hz), tx = g(C.tx), jaw = g(C.open) * g(C.talk);
         Pose(0, f, at); Pose(1, f, at);
         Quaternion spine = Quaternion.Euler(g(C.sp), g(C.sy), g(C.sr)), headQ = Quaternion.Euler(g(C.hp), g(C.hy), g(C.hr));
         var neckP = new Vector3(neckX, neck, axis.z);
@@ -129,7 +134,7 @@ public class YouToolPuppet
         for (int k = 0; k <= Joints; k++)
         {
             float t = k / (float)Joints, grow = Step(0, .55f, t);
-            jq[k] = Quaternion.Euler(Mathf.Sin(ph - 2.2f * t) * amp * grow, 0, Mathf.Sin(ph * .5f - 1.6f * t) * amp * .4f * grow);
+            jq[k] = Quaternion.Euler(Mathf.Sin(ph - 2.2f * t) * amp * grow, 0, Mathf.Sin(ph * .5f - 1.6f * t) * amp * .4f * grow + tx * Mathf.Pow(t, .8f));
             if (k > 0) jp[k] = jp[k - 1] + jq[k] * new Vector3(0, -waist / Joints, 0);
         }
         float swing = amp / 34f;  // 0,5 khi đứng, 1 khi bơi nhanh
@@ -144,7 +149,7 @@ public class YouToolPuppet
             if (tua.Length == rest.Length && tua[i] > .001f || body == "jelly" && r0.y < waist)
             {
                 float t = tua.Length == rest.Length ? Mathf.Clamp01(tua[i]) : below, k = .05f * (.6f + swing) * Mathf.Pow(t, 1.35f), a = Mathf.Atan2(r0.z - axis.z, r0.x - axis.x);
-                p += new Vector3(Mathf.Sin(ph - 2.6f * t + a) * k, Mathf.Abs(Mathf.Sin(ph * .5f)) * k * .5f, Mathf.Cos(ph * .8f - 2.2f * t + a * 2) * k);
+                p += new Vector3(Mathf.Sin(ph - 2.6f * t + a) * k, Mathf.Abs(Mathf.Sin(ph * .5f)) * k * .5f, Mathf.Cos(ph * .8f - 2.2f * t + a * 2) * k) + new Vector3(tx * .0035f, 0, hz * .6f) * t * t;
             }
             else if (tail && below > 0)
             {
@@ -170,6 +175,14 @@ public class YouToolPuppet
                 p.y += Mathf.Sin(ph - 1.15f * t) * (.1f + .09f * swing) * Mathf.Pow(t, 1.5f);
             }
 
+            if (mouth.z > 0 && jaw > .01f && r0.z > axis.z && which[i] < 0)  // cằm hạ xuống theo miệng
+            {
+                float under = mouth.y - r0.y;
+                float w = (1 - Step(.2f * head, .75f * head, Mathf.Abs(r0.x - mouth.x))) * Step(-.3f * mouth.z, .8f * mouth.z, under) * (1 - Step(.3f * head, .7f * head, under));
+                if (hair.Length == rest.Length) w *= 1 - Mathf.Clamp01(hair[i] * 4);
+                p += new Vector3(0, -mouth.z * .55f * jaw * w, 0);
+            }
+
             if (which[i] >= 0)
             {
                 Arm a = arms[which[i]];
@@ -188,7 +201,9 @@ public class YouToolPuppet
                 if (hair.Length == rest.Length && hair[i] > .001f)
                 {
                     float k = hair[i] * hair[i] * (.014f + .012f * swing);
-                    p += new Vector3(Mathf.Sin(ph * .45f + r0.y * 5) * k, 0, Mathf.Sin(ph * .4f + r0.y * 4 + 1) * k - hair[i] * hair[i] * .05f * Mathf.Max(0, swing - .5f));
+                    p += new Vector3(Mathf.Sin(ph * .45f + r0.y * 5) * k, 0, Mathf.Sin(ph * .4f + r0.y * 4 + 1) * k);
+                    float h2 = hair[i] * hair[i], late = Mathf.Sin(ph * .7f - r0.y * 6) * .2f + 1;  // lọn tóc không đung đưa đều như nhau
+                    p += new Vector3(hx * late, -(hx * hx + hz * hz) * 1.5f, hz * late) * h2;
                 }
                 var side = new Vector2(r0.x - neckX, r0.z - axis.z);
                 float wh = Step(neck - .05f, neck + .05f, r0.y) * (1 - Step(head * 1.5f, head * 2.6f, side.magnitude));

@@ -258,12 +258,13 @@ def act_shots(script, clips, size, pid, work: Path) -> dict:
             raise RenderError(str(e)) from None
     local.glbs(pid or 0, [(n, True) for n in rigs] + [(n, False) for _, act in todo for n in [x["model"] for x in act["place"]["pieces"]] + act["place"]["scatter"]])
     for i, act in todo:
-        p = acting.perform(act, rigs, voice.duration(clips[i][0]) + .35 + act["pause"], tall)
+        secs = voice.duration(clips[i][0]) + .35 + act["pause"]
+        p = acting.perform(act, rigs, secs, tall, voice.lips(clips[i][0], clips[i][1], acting.FILM) if act.get("speaker") else ())
         actors = []
         for a, f in zip(act["cast"], p["cast"]):
             g = rigs[a["model"]]
             actors.append({"mesh": mesh(a["model"], True), "height": a["height"] if g["body"] not in ("fish", "whale", "ray") else a["height"] * g["size"][1] / max(g["size"]),
-                           **{k: g[k] for k in ("body", "waist", "neck", "neckX", "head", "eyes")}, "f": f})
+                           **{k: g[k] for k in ("body", "waist", "neck", "neckX", "head", "eyes", "mouth")}, "f": f})
         out[i] = {"v": unity.stamp(), "kind": "act", "width": size[0], "height": size[1], "fps": acting.FILM, "frames": p["frames"], "seed": act["n"] + 1, "dark": "", "mid": "", "accent": "",
                   "look": acting.look(act["place"], tall), "props": [{**{k: v for k, v in x.items() if k != "model"}, "mesh": m} for x in acting.props(act["place"], tall) if (m := mesh(x["model"], False))],
                   "actors": actors, "camera": p["camera"]}
@@ -542,12 +543,14 @@ def render_scene(sc, audio, caps, size, lang, pal, out: Path, in_unity=False):
     tmp.replace(out)
 
 
-def narrate(script, lang, work: Path) -> list[tuple[Path, list]]:
-    out, prev = [], ""
+def narrate(script, lang, work: Path, pid=None) -> list[tuple[Path, list]]:
+    out, prev, last = [], "", None
+    cast = voice.casting(script, lang, pid)
     for i, sc in enumerate(script["scenes"]):
         f = work / f"a{i:02}.mp3"
-        out.append((f, voice.speak(sc["narration"], lang, f, prev)))
-        prev = sc["narration"]
+        who = cast.get((sc.get("act") or {}).get("speaker", ""))
+        out.append((f, voice.speak(sc["narration"], lang, f, prev if who == last else "", who)))
+        prev, last = sc["narration"], who
     return out
 
 
@@ -556,7 +559,7 @@ def build(script, lang, fmt, seed, work: Path, pid=None) -> dict:
     work.mkdir(parents=True, exist_ok=True)
     size = (1080, 1920) if fmt == "short" else (1920, 1080)
     pal = PALETTES[seed % len(PALETTES)]
-    clips = narrate(script, lang, work)
+    clips = narrate(script, lang, work, pid)
     script, mark = pick_assets(order_models(script), pid), logo(pid)
     acts = act_shots(script, clips, size, pid, work)
     in_unity = unity_prepare(script, size, pal, acts)
@@ -580,10 +583,10 @@ def build(script, lang, fmt, seed, work: Path, pid=None) -> dict:
     return {"video_path": str(out), "srt_path": str(work / "video.srt"), "thumb_path": str(thumbs[0]), "duration": voice.duration(out)}
 
 
-def dub(script, lang, main_work: Path, work: Path) -> dict:
+def dub(script, lang, main_work: Path, work: Path, pid=None) -> dict:
     """A dubbed audio track that matches the main video's timing scene by scene."""
     work.mkdir(parents=True, exist_ok=True)
-    clips = narrate(script, lang, work)
+    clips = narrate(script, lang, work, pid)
     chunks, at, parts = [], 0.0, []
     for i, (aud, caps) in enumerate(clips):
         slot = voice.duration(main_work / f"s{i:02}.mkv")

@@ -12,6 +12,8 @@ Shader "YouTool/Toon"
         _EyeB ("Eye x y rx ry", Vector) = (0,0,0,0)
         _EyeZ ("Front of head", Float) = 0
         _Lid ("Lid", Range(-1,1)) = 0
+        _Mouth ("Mouth x y half width", Vector) = (0,0,0,0)
+        _Talk ("Talking, open, shape, smile", Vector) = (0,0,0,0)
         _Face ("Face middle and size", Vector) = (0,0,0,0)
         _Front ("Where the face looks", Vector) = (0,0,1,0)
     }
@@ -33,7 +35,7 @@ Shader "YouTool/Toon"
             #include "YouToolSea.cginc"
             sampler2D _MainTex;
             fixed4 _Color, _Shade, _Rim, _Skin, _LightColor0;
-            float4 _EyeA, _EyeB, _Face, _Front;
+            float4 _EyeA, _EyeB, _Face, _Front, _Mouth, _Talk;
             float _EyeZ, _Lid;
             struct appdata { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; float3 rest : TEXCOORD1; };
             struct v2f { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float3 n : TEXCOORD1; float3 w : TEXCOORD2; float3 rest : TEXCOORD3; SHADOW_COORDS(4) UNITY_FOG_COORDS(5) };
@@ -67,17 +69,46 @@ Shader "YouTool/Toon"
                 return lerp(c, _Skin.rgb * float3(.3, .2, .22), inside * smoothstep(.05, .25, shut) * (1 - smoothstep(thick * .5, thick, abs(d.y - edge))));
             }
 
+            // miệng vẽ lên mặt: da phủ miệng cũ, rồi khoang miệng, răng trên, lưỡi và viền môi. w là phần đã vẽ đè
+            float4 Speak (float3 c, float3 rest)
+            {
+                if (_Mouth.z <= 0 || _Talk.x <= .001 || rest.z < _EyeZ) return float4(c, 0);
+                float2 d = (rest.xy - _Mouth.xy) / _Mouth.z;
+                float round01 = saturate(-_Talk.z), wide = saturate(_Talk.z), open = _Talk.y;
+                float W = .92 * (1 - .42 * round01) * (1 + .18 * wide) * (1 - .12 * open), x = d.x / W, x2 = saturate(x * x);
+                float curve = lerp(.16, .5, saturate(_Talk.w)) - .75 * saturate(-_Talk.w);  // khoé miệng nhếch lên hay trễ xuống
+                float mid = d.y - curve * (x2 - .45) * (1 - .5 * round01);
+                float H = open * lerp(1.05, 1.25, round01), arc = sqrt(1 - x2);
+                float up = H * lerp(.16, .5, round01) * arc, low = -H * .85 * arc;
+                float aa = max(fwidth(d.y), .02);
+                float cover = (1 - smoothstep(1.15, 1.6, length(float2(d.x / 1.05, (d.y + .25 * H) / (.75 + .5 * H))))) * _Talk.x;
+                float3 o = lerp(c, _Skin.rgb, cover);
+                float across = 1 - smoothstep(1 - aa, 1 + aa, abs(x));
+                float hole = smoothstep(-aa, aa, up - mid) * smoothstep(-aa, aa, mid - low) * across * smoothstep(.02, .1, H);
+                float3 inner = lerp(float3(.36, .09, .13), float3(.55, .15, .19), saturate((mid - low) / max(H, .01)));
+                float2 tongue = float2(d.x / (W * .62), (mid - low + .05 * H) / max(H * .48, .01));
+                inner = lerp(inner, float3(.93, .46, .48), 1 - smoothstep(.85, 1.05, length(tongue)));
+                inner = lerp(inner, float3(.98, .96, .94), smoothstep(-aa, aa, mid - (up - .2 * H)) * smoothstep(.35, .6, H) * (1 - round01));
+                o = lerp(o, inner, hole * _Talk.x);
+                float thick = .085 * (1 - .55 * x2), edge = min(abs(mid - up), abs(mid - low));
+                o = lerp(o, _Skin.rgb * float3(.5, .26, .28), (1 - smoothstep(thick * .5, thick * .5 + aa * 1.5, edge)) * across * _Talk.x);
+                return float4(o, cover);
+            }
+
             fixed4 frag (v2f i, fixed face : VFACE) : SV_Target
             {
                 float3 n = normalize(i.n) * (face > 0 ? 1 : -1), view = normalize(_WorldSpaceCameraPos - i.w);
                 float3 c = tex2D(_MainTex, i.uv).rgb * _Color.rgb;
                 c = Lid(Lid(c, _EyeA, i.rest), _EyeB, i.rest);
+                float4 said = Speak(c, i.rest);
+                c = said.rgb;
                 // da mặt tô bóng như mặt cầu nhẵn: nét đắp nổi quanh mắt, miệng không hằn lên khi chớp mắt hay cười
                 float face01 = 0;
                 if (_Face.z > 0 && i.rest.z > _EyeZ)
                 {
                     float2 q = (i.rest.xy - _Face.xy) / _Face.z;
                     face01 = (1 - smoothstep(.75, 1.05, length(q))) * (1 - smoothstep(.12, .35, distance(c, _Skin.rgb)));
+                    face01 = max(face01, said.w);
                     float3 side = normalize(cross(float3(0, 1, 0), _Front.xyz));
                     n = normalize(lerp(n, normalize(_Front.xyz + side * q.x * .8 + float3(0, q.y * .6, 0)), face01 * .9));
                 }

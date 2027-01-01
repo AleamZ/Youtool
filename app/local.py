@@ -557,10 +557,19 @@ def _brain() -> bool:
     return config.get("ai_provider") not in ("none", "mcp", "demo")
 
 
-def room() -> bool:
-    """Reading files may use at most half of a day's AI limit, so videos and chat still have theirs."""
-    u = ai.used("ai")
-    return u["n"] < config.get("cap_ai_calls") // 2 and u["usd"] < config.get("cap_ai_usd") / 2
+CAST = 12  # biết chừng này nhân vật thì đủ người đóng phim
+
+
+def _casting(pid) -> bool:
+    """Characters come first: without them there is no film. Ends when enough are known or the best models have all been looked at."""
+    n = db.one("SELECT SUM(role='character') c, SUM(state='done') d FROM files WHERE project_id=? AND kind='model'", pid)
+    return (n["c"] or 0) < CAST and (n["d"] or 0) < 240
+
+
+def room(pid=None) -> bool:
+    """Reading files may use at most half of a day's AI limit, so videos and chat still have theirs. A project still looking for its characters gets a little more."""
+    u, share = ai.used("ai"), .8 if pid and _casting(pid) else .5
+    return u["n"] < int(config.get("cap_ai_calls") * share) and u["usd"] < config.get("cap_ai_usd") * share
 
 
 def _sheet(cells: list[tuple[int, Image.Image]], out: Path, cols=COLS, size=(CELL, CELL)):
@@ -622,7 +631,7 @@ def _choose(f) -> bool:
         new = rest
         if not new:
             return True
-    if not _brain() or not room():
+    if not _brain() or not room(f["project_id"]):
         return False
     by = {k: [x for x in new if x["kind"] == k][:n] for k, n in (("doc", 300), ("code", 900), ("clip", 300))}
     pics, mods = {}, {}
@@ -785,10 +794,11 @@ def _media(f) -> bool:
 def _models(f) -> bool:
     ready = db.q("SELECT * FROM files WHERE folder_id=? AND kind='model' AND state='seen' ORDER BY rank=0,rank,rel LIMIT ?", f["id"], SHEET * 2)
     wait = db.q("SELECT * FROM files WHERE folder_id=? AND kind='model' AND state='look' ORDER BY rank=0,rank,rel LIMIT ?", f["id"], SHEET) if shutil.which("blender") else []
-    if wait and (len(ready) < SHEET * 2 or not _brain() or not room()):
+    best = lambda x: (x["rank"] == 0, x["rank"])
+    if wait and (len(ready) < SHEET * 2 or best(wait[0]) < best(ready[-1]) or not _brain() or not room(f["project_id"])):
         shoot(f, wait)
         return True
-    if not ready or not _brain() or not room():
+    if not ready or not _brain() or not room(f["project_id"]):
         return False
     cells = []
     for x in ready:
@@ -819,9 +829,10 @@ def step(f) -> bool:
     """One piece of work for a folder. False when nothing can be done now."""
     if _choose(f):
         return True
-    if _brain() and room() and (_docs(f) or _media(f)):
+    smart = _brain() and room(f["project_id"])
+    if smart and _docs(f) or _casting(f["project_id"]) and _models(f):
         return True
-    return _models(f)
+    return smart and _media(f) or _models(f)
 
 
 def look(fid):
@@ -835,7 +846,7 @@ def look(fid):
 def _todo(fid) -> bool:
     """Whether there is something `look` can do right now."""
     n = {(r["kind"], r["state"]): r["n"] for r in db.q("SELECT kind,state,COUNT(*) n FROM files WHERE folder_id=? AND state IN('new','look','seen') GROUP BY kind,state", fid)}
-    smart = _brain() and room()
+    smart = _brain() and room(db.one("SELECT project_id FROM folders WHERE id=?", fid)["project_id"])
     return any((s == "look" and shutil.which("blender") is not None or s == "seen" and smart) if k == "model" else smart for k, s in n)
 
 
@@ -888,7 +899,7 @@ def public(pid) -> list[dict]:
         f["now"] = ("" if f["error"] else "Đang chờ vì YouTool tạm dừng" if config.get("paused") and (rest or not f["scanned"]) else "Đang quét thư mục" if not f["scanned"] or j and j["kind"] == "folder_scan" and f["busy"]
                     else f"Chưa đọc tiếp được: {j['error'][:150]}" if j and j["status"] == "failed" else "Đã đọc xong, tự xem lại khi có file mới" if not rest
                     else "Cần chọn bộ não AI để đọc tiếp" if not _brain() and not (m.get("look") and shutil.which("blender")) else "Cần cài Blender để xem mô hình 3D" if waits == {"model"} and m.get("look") and not m.get("seen") and not shutil.which("blender")
-                    else "Hôm nay đã dùng hết phần AI dành cho việc đọc file, mai đọc tiếp" if _brain() and not room() and not m.get("look") else "Đang đọc")
+                    else "Hôm nay đã dùng hết phần AI dành cho việc đọc file, mai đọc tiếp" if _brain() and not room(pid) and not m.get("look") else "Đang đọc")
         del f["scanned"]
         out.append(f)
     return out

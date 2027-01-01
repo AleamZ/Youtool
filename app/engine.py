@@ -529,7 +529,7 @@ def job_render(vid):
         if kind == "dub" and v["format"] == "short":
             files = {}  # Shorts không có kênh riêng: chỉ dịch tiêu đề và mô tả
         elif kind == "dub":
-            files = media.dub(s, lang, workdir(vid, main), workdir(vid, lang))
+            files = media.dub(s, lang, workdir(vid, main), workdir(vid, lang), v["project_id"])
         else:
             files = media.build(s, lang, v["format"], vid, workdir(vid, lang), v["project_id"])
             problems += media.check(files["video_path"], v["format"], lang)
@@ -846,7 +846,7 @@ def edit_video(vid, lang: str, new: dict) -> bool:
                 db.run("DELETE FROM outputs WHERE video_id=?", vid)
             # Chỉ làm lại cảnh đã đổi, để không trả tiền giọng đọc cho phần còn nguyên
             for i in drawn:
-                for f in [work / f"s{i:02}.mkv"] + ([work / f"a{i:02}.mp3", work / f"a{i:02}.marks"] if i in voiced else []):
+                for f in [work / f"s{i:02}.mkv"] + ([work / f"a{i:02}.mp3", work / f"a{i:02}.marks", work / f"a{i:02}.lips"] if i in voiced else []):
                     f.unlink(missing_ok=True)
             if drawn and lang == main:
                 for x in (work.parent.iterdir() if work.parent.exists() else []):
