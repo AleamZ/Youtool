@@ -58,6 +58,14 @@ class Seen(M):
     logo: bool = Field(description="True nếu là logo hoặc tên game dạng ảnh, dùng đóng góc video được")
 
 
+class SeenModel(Seen):
+    right: bool = Field(description="True nếu mặt trước (khuôn mặt, cửa chính) hiện ở hình bên phải của ô; không rõ thì False")
+
+
+class SeenModels(M):
+    items: list[SeenModel]
+
+
 class SeenAll(M):
     items: list[Seen]
 
@@ -146,7 +154,7 @@ def unlink(pid, fid):
     f = folder(pid, fid)
     with LOCK:
         for x in db.q("SELECT id FROM files WHERE folder_id=? AND kind='model'", fid):
-            _shot(pid, x["id"]).unlink(missing_ok=True)
+            _drop(pid, x["id"])
         db.run("DELETE FROM files WHERE folder_id=?", fid)
         db.run("DELETE FROM folders WHERE id=?", fid)
         db.run("DELETE FROM jobs WHERE kind IN('folder_scan','folder_look') AND ref=? AND status!='running'", fid)
@@ -157,6 +165,24 @@ def _shot(pid, xid) -> Path:
     d = project.folder(pid) / "models"
     d.mkdir(exist_ok=True)
     return d / f"{int(xid)}.jpg"
+
+
+def _back(shot: Path) -> Path:
+    return shot.with_suffix(".sau.jpg")
+
+
+def _drop(pid, xid):
+    _shot(pid, xid).unlink(missing_ok=True)
+    _back(_shot(pid, xid)).unlink(missing_ok=True)
+
+
+def _pair(shot: Path) -> Image.Image:
+    """Both sides of a model next to each other, so the AI can tell which one is its front."""
+    im = Image.new("RGB", (CELL * 2, CELL))
+    for i, p in enumerate((shot, _back(shot))):
+        with Image.open(p) as a:
+            im.paste(a.convert("RGB").resize((CELL, CELL)), (i * CELL, 0))
+    return im
 
 
 def real(x) -> Path:
@@ -241,7 +267,7 @@ def scan(fid):
             for x in have.values():
                 db.run("DELETE FROM files WHERE id=?", x["id"])
                 if x["kind"] == "model":
-                    _shot(f["project_id"], x["id"]).unlink(missing_ok=True)
+                    _drop(f["project_id"], x["id"])
             c.execute("COMMIT")
         except BaseException:
             c.execute("ROLLBACK")
@@ -434,9 +460,10 @@ def shoot(f, rows):
     jobs = []
     for x in rows:
         out = _shot(x["project_id"], x["id"])
-        out.unlink(missing_ok=True)
+        _drop(x["project_id"], x["id"])
+        db.update("files", x["id"], turn=0)
         try:
-            jobs.append((x, _spec(x, f, out)))
+            jobs.append((x, _spec(x, f, out) | {"back": str(_back(out))}))
         except (ValueError, OSError) as e:
             db.update("files", x["id"], state="error", what=str(e)[:200])
     if jobs:
@@ -444,7 +471,7 @@ def shoot(f, rows):
     for x, s in jobs:
         err = Path(s["out"] + ".err")
         if Path(s["out"]).exists():
-            kw = {"state": "done" if x["edited"] else "seen"}
+            kw = {"state": "seen"}
         else:
             why = err.read_text(encoding="utf-8") if err.exists() else ""
             kw = {"state": "error", "what": "File này không có hình khối, có thể chỉ chứa chuyển động" if "no mesh" in why else f"Chưa mở được file này. {why}"[:200]}
@@ -457,7 +484,7 @@ def glb(pid, xid) -> Path:
     x = db.one("SELECT * FROM files WHERE id=? AND project_id=? AND kind='model'", xid, pid)
     if not x:
         raise ValueError(f"Dự án không có mô hình m{xid}")
-    out = db.DATA / "models" / f"game-{x['id']}-{int(x['mtime'])}-{x['size']}.glb"
+    out = db.DATA / "models" / f"game-{x['id']}-{int(x['mtime'])}-{x['size']}-{x['turn']}.glb"
     if not out.exists():
         if not shutil.which("blender"):
             raise ValueError("Cần Blender để đưa mô hình của game vào video")
@@ -465,7 +492,7 @@ def glb(pid, xid) -> Path:
         f = db.one("SELECT * FROM folders WHERE id=?", x["folder_id"])
         tmp = out.with_suffix(".part.glb")
         tmp.unlink(missing_ok=True)
-        _blender({"glb": True, "models": [_spec(x, f, tmp)]}, 900)
+        _blender({"glb": True, "models": [_spec(x, f, tmp) | {"turn": x["turn"]}]}, 900)
         err = Path(str(tmp) + ".err")
         if not tmp.exists():
             why = err.read_text(encoding="utf-8") if err.exists() else ""
@@ -509,7 +536,7 @@ def _about(pid, n=14000) -> str:
     return engine.data({"san_pham": p["name"], "mo_ta": p["brief"], "kien_thuc": out})
 
 
-def _ask_pictures(pid, groups, want, note) -> dict:
+def _ask_pictures(pid, groups, want, note, shape=SeenAll) -> dict:
     """Show numbered sheets to the AI. groups: lists of (number, picture, words about it)."""
     tmp = db.DATA / "tam-anh"
     tmp.mkdir(exist_ok=True)
@@ -519,7 +546,7 @@ def _ask_pictures(pid, groups, want, note) -> dict:
             files.append(tmp / f"{threading.get_ident()}-{i}.jpg")
             _sheet([(n, pic) for n, pic, _ in cells], files[-1], **kw)
             words += [f"{n}: {w}" for n, _, w in cells]
-        r = ai.ask(SeenAll, engine.RULES, want + "\nTrả về đủ mọi số, mỗi số một mục. Chỉ tả điều nhìn thấy hoặc có trong dữ liệu; không chắc thì nói chung chung, đừng đoán tên.\n"
+        r = ai.ask(shape, engine.RULES, want + "\nTrả về đủ mọi số, mỗi số một mục. Chỉ tả điều nhìn thấy hoặc có trong dữ liệu; không chắc thì nói chung chung, đừng đoán tên.\n"
                    + _about(pid) + "\nTên file theo số:\n" + engine.data("\n".join(words)), note, files)
     finally:
         for f in files:
@@ -716,18 +743,24 @@ def _models(f) -> bool:
     cells = []
     for x in ready:
         try:
-            with Image.open(_shot(x["project_id"], x["id"])) as im:
-                cells.append((x["id"], im.convert("RGB"), x["rel"]))
+            cells.append((x["id"], _pair(_shot(x["project_id"], x["id"])), x["rel"]))
         except OSError:
             db.update("files", x["id"], state="look")
     if not cells:
         return True
-    got = _ask_pictures(f["project_id"], [(cells[i:i + SHEET], {}) for i in range(0, len(cells), SHEET)],
-                        "Mỗi ô là hình chụp một mô hình 3D trong game, nền xám và màu có thể thiếu. Cho biết mô hình đó là gì, dựa vào hình, tên file và kiến thức dự án. "
-                        "name là tên gọi trong game nếu kiến thức có, không thì gọi bằng tiếng Việt. use 4-5 cho nhân vật, con vật, vật nổi bật; 0-1 cho mảnh ghép tường, cột, sàn. logo luôn là false.", "nhận ra mô hình 3D")
+    got = _ask_pictures(f["project_id"], [(cells[i:i + 20], {"cols": 4, "size": (CELL * 2, CELL)}) for i in range(0, len(cells), 20)],
+                        "Mỗi ô là hai hình chụp của cùng một mô hình 3D trong game, từ hai phía đối nhau, nền xám và màu có thể thiếu. Cho biết mô hình đó là gì, dựa vào hình, tên file và kiến thức dự án. "
+                        "name là tên gọi trong game nếu kiến thức có, không thì gọi bằng tiếng Việt. use 4-5 cho nhân vật, con vật, vật nổi bật; 0-1 cho mảnh ghép tường, cột, sàn. logo luôn là false.", "nhận ra mô hình 3D", SeenModels)
     for n, _, _ in cells:
         s = got.get(n)
-        db.run("UPDATE files SET state='done'" + (",name=?,what=?,use=?" if s else "") + " WHERE id=? AND edited=0", *([s.name[:100], s.what[:400], s.use] if s else []), n)
+        db.update("files", n, state="done")
+        if s:
+            db.run("UPDATE files SET name=?,what=?,use=? WHERE id=? AND edited=0", s.name[:100], s.what[:400], s.use, n)  # tên chủ kênh tự đặt thì giữ
+        shot = _shot(f["project_id"], n)
+        if s and s.right and _back(shot).exists():  # từ đây hình chính là mặt trước, và model được xoay lại khi vào cảnh
+            _back(shot).replace(shot)
+            db.update("files", n, turn=1)
+        _back(shot).unlink(missing_ok=True)
     return True
 
 
@@ -770,7 +803,7 @@ def tick():
 # ---- cho kịch bản và trang quản lý -------------------------------------------------
 def models_for(pid, about: str = "", limit=40) -> list[dict]:
     """The models worth knowing for this subject: the matching ones first, then the most striking."""
-    rows = db.q("SELECT id,rel,name,what,use FROM files WHERE project_id=? AND kind='model' AND state='done' AND (what!='' OR name!='')", pid)
+    rows = db.q("SELECT id,rel,name,what,use FROM files WHERE project_id=? AND kind='model' AND state IN('seen','done') AND (what!='' OR name!='')", pid)
     want = set(w for w in _words(about) if len(w) > 2)
     hit = lambda x: len(want & set(_words(f"{x['rel'].rsplit('/', 1)[-1]} {x['name']} {x['what']}"))) if want else 0
     return [{"so": f"m{x['id']}", "ten": x["name"] or _stem(x["rel"]), "la_gi": x["what"][:160]} for x in sorted(rows, key=lambda x: -(hit(x) + x["use"] * 1.5))[:limit] if x["use"] > 1 or hit(x) > 1]
@@ -813,13 +846,13 @@ def public(pid) -> list[dict]:
 def models(pid, q: str = "", page: int = 0, per=48) -> dict:
     """One page of the model gallery."""
     want = _words(q)
-    rows = [x for x in db.q("SELECT id,rel,name,what,use,state,mtime FROM files WHERE project_id=? AND kind='model' AND state IN('seen','done','error') ORDER BY state='error',use DESC,rank=0,rank,rel", pid)
+    rows = [x for x in db.q("SELECT id,rel,name,what,use,state,mtime,turn FROM files WHERE project_id=? AND kind='model' AND state IN('seen','done','error') ORDER BY state='error',use DESC,rank=0,rank,rel", pid)
             if not want or all(w in " ".join(_words(f"{x['rel']} {x['name']} {x['what']}")) for w in want)]
-    return {"total": len(rows), "page": page, "pages": -(-len(rows) // per), "items": [{k: x[k] for k in ("id", "rel", "name", "what", "state")} | {"v": int(x["mtime"]), "shot": _shot(pid, x["id"]).exists()} for x in rows[page * per:(page + 1) * per]]}
+    return {"total": len(rows), "page": page, "pages": -(-len(rows) // per), "items": [{k: x[k] for k in ("id", "rel", "name", "what", "state")} | {"v": int(x["mtime"]) + x["turn"], "shot": _shot(pid, x["id"]).exists()} for x in rows[page * per:(page + 1) * per]]}
 
 
 def rename(pid, xid, name: str, what: str):
-    if not db.run("UPDATE files SET name=?,what=?,edited=1,use=MAX(use,3),state=CASE state WHEN 'seen' THEN 'done' ELSE state END WHERE id=? AND project_id=? AND kind='model'", name.strip()[:100], what.strip()[:400], xid, pid):
+    if not db.run("UPDATE files SET name=?,what=?,edited=1,use=MAX(use,3) WHERE id=? AND project_id=? AND kind='model'", name.strip()[:100], what.strip()[:400], xid, pid):
         raise ValueError("Không có mô hình này")
 
 

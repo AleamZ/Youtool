@@ -6,7 +6,7 @@ import re
 import sys
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 job = json.load(open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8"))
 
@@ -33,6 +33,7 @@ def paint(tex=None, color=None, layer=None, emit=False):
     if tex:
         src = t.nodes.new("ShaderNodeTexImage")
         src.image = tex if not isinstance(tex, str) else bpy.data.images.load(tex, check_existing=True)
+        src.image.alpha_mode = "NONE"  # game hay để mặt nạ trong kênh alpha, không phải độ trong suốt
     elif layer:
         src = t.nodes.new("ShaderNodeVertexColor")
         src.layer_name = layer
@@ -124,15 +125,6 @@ def picture(spec):
     sc.camera = cam
     cam.data.type = "ORTHO"
     cam.data.clip_start, cam.data.clip_end = r * .01, r * 10
-    away = Vector((.45, -1, .38)).normalized()  # chếch trước mặt, nhìn hơi từ trên xuống
-    cam.location = mid + away * r * 4
-    cam.rotation_euler = (-away).to_track_quat("-Z", "Y").to_euler()
-    bpy.context.view_layer.update()
-    inv = cam.matrix_world.inverted()
-    see = [inv @ p for p in pts]
-    x, y = [p.x for p in see], [p.y for p in see]
-    cam.location += cam.matrix_world.to_3x3() @ Vector(((max(x) + min(x)) / 2, (max(y) + min(y)) / 2, 0))
-    cam.data.ortho_scale = max(max(x) - min(x), max(y) - min(y)) * 1.06
     sc.render.engine = "CYCLES"
     sc.cycles.samples = 12
     sc.cycles.max_bounces = 2
@@ -141,12 +133,28 @@ def picture(spec):
     sc.view_settings.view_transform = "Standard"
     sc.render.image_settings.file_format = "JPEG"
     sc.render.image_settings.quality = 88
-    sc.render.filepath = spec["out"]
-    bpy.ops.render.render(write_still=True)
+    shots = {spec["back"]: Vector((-.45, 1, .38)), spec["out"]: Vector((.45, -1, .38))}  # mỗi model quay mặt một kiểu nên chụp cả hai phía; ảnh chính xong sau cùng
+    for path, away in shots.items():
+        view(cam, mid, r, away.normalized(), pts)
+        sc.render.filepath = path
+        bpy.ops.render.render(write_still=True)
+
+
+def view(cam, mid, r, away, pts):
+    cam.location = mid + away * r * 4
+    cam.rotation_euler = (-away).to_track_quat("-Z", "Y").to_euler()
+    bpy.context.view_layer.update()
+    inv = cam.matrix_world.inverted()
+    see = [inv @ p for p in pts]
+    x, y = [p.x for p in see], [p.y for p in see]
+    cam.location += cam.matrix_world.to_3x3() @ Vector(((max(x) + min(x)) / 2, (max(y) + min(y)) / 2, 0))
+    cam.data.ortho_scale = max(max(x) - min(x), max(y) - min(y)) * 1.06
 
 
 def convert(spec):
     obs = meshes(spec)
+    for o in obs if spec.get("turn") else []:  # mặt trước nằm phía sau: xoay nửa vòng
+        o.matrix_world = Matrix.Rotation(math.pi, 4, "Z") @ o.matrix_world
     for o in obs:
         me = o.data
         tint = [m for m in me.materials if any(n.type == "VERTEX_COLOR" for n in m.node_tree.nodes)]

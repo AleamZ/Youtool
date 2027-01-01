@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS folders(        -- thư mục trên máy mà dự án
 CREATE TABLE IF NOT EXISTS files(          -- kind: doc | code | image | clip | model; state: new | look | seen | done | skip | error
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, folder_id INTEGER NOT NULL, rel TEXT NOT NULL, kind TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, state TEXT NOT NULL,
   name TEXT NOT NULL DEFAULT '', what TEXT NOT NULL DEFAULT '', use INTEGER NOT NULL DEFAULT 0, rank INTEGER NOT NULL DEFAULT 0, edited INTEGER NOT NULL DEFAULT 0,
-  asset_id INTEGER, note_id INTEGER, created REAL NOT NULL, UNIQUE(folder_id, rel));
+  asset_id INTEGER, note_id INTEGER, turn INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, UNIQUE(folder_id, rel));
 CREATE INDEX IF NOT EXISTS files_of ON files(project_id, kind, state);
 CREATE TABLE IF NOT EXISTS phases(         -- status: todo | running | done | dropped
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, name TEXT NOT NULL, goal TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL,
@@ -96,6 +96,9 @@ def _migrate(c: sqlite3.Connection) -> None:
                 c.execute(f"ALTER TABLE {t} ADD COLUMN project_id INTEGER")
         if "project_id" not in cols("chat"):
             c.execute("ALTER TABLE chat ADD COLUMN project_id INTEGER")
+        if "turn" not in cols("files"):
+            c.execute("ALTER TABLE files ADD COLUMN turn INTEGER NOT NULL DEFAULT 0")
+            c.execute("UPDATE files SET state='look' WHERE kind='model' AND state IN('seen','done')")  # hình cũ chỉ có một phía và có thể bị đen
         if "handle" not in cols("channels"):
             c.execute("ALTER TABLE channels ADD COLUMN handle TEXT NOT NULL DEFAULT ''")
         if "follows" not in cols("channels"):
