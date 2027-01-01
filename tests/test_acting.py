@@ -146,10 +146,12 @@ def test_framing():
                     seen = max(0, min(1, r) - max(-1, l)) / (r - l or 1)
                     if (n == 1 or not a["focus"]) and .03 < seen < .9: bad.append((cam, tall, spots, n, round(seen, 2)))
     assert len(bad) <= 4, bad
-    for cam in ("follow", "push_in", "medium"):  # người đang được nhìn không bị đẩy ra khỏi hình
+    for cam in ("follow", "medium"):  # người đang được nhìn không bị đẩy ra khỏi hình
         a = act(start="left", end="left", look_at="b"); a.update(camera=cam, focus="a"); p = acting.perform(a, rigs, 3, False)
         x = [(s[0] + s[1]) / 2 for c in p["cast"] if (s := acting._seen(p["camera"][-7:], c[-N:-N + 3], .1, 0, 1.6, False))]
         assert len(x) == 2 and x[0] < .3 and x[1] < 1.1, (cam, x)
+    a = act(start="far_left", end="far_left", look_at="b"); a.update(camera="push_in", focus="a"); p = acting.perform(a, rigs, 3, False); c = p["cast"][0]
+    s = acting._seen(p["camera"][-7:], c[-N:-N + 3], .1, 0, 1.6, False); assert s[3] - s[2] > 1.2 and (s[0] + s[1]) / 2 < .1  # tiến máy thì vẫn vào sát mặt
     big = act(start="right", end="right"); big["cast"] = big["cast"][:1]; big.update(camera="medium", focus="a")
     assert acting.perform(big, rigs, 3, False)["logo"] is True
     t = act(); t["things"] = [{"model": 3, "spot": s, "size": .8} for s in ("front", "right")]

@@ -705,7 +705,7 @@ def _settle(out, cast, group, close, tall, flip, tight=False):
         return bad / len(picks) * 2 + cover / len(picks) * .5 + (zoom - 1) * .9 + abs(pan) * .5, cover
 
     zooms = (1, 1.1, 1.2, 1.3, 1.45, 1.6, 1.8, 2.1)
-    (_, cover), zoom, pan = min(((cost(z, p), z, p) for z in (zooms[:5] if tight else zooms[:7] if close else zooms) for p in (0, -.15, .15, -.3, .3, -.45, .45)), key=lambda x: x[0][0])
+    (_, cover), zoom, pan = min(((cost(z, p), z, p) for z in (zooms[:3] if tight else zooms[:7] if close else zooms) for p in (0, -.15, .15, -.3, .3, -.45, .45)), key=lambda x: x[0][0])
     return [moved(r, zoom, pan) for r in out], not cover
 
 
@@ -770,4 +770,4 @@ def _camera(act, cast, frames, secs, tall, things=(), flip=False) -> tuple[list[
         a, e = math.radians(ang), math.radians(up + .3 * math.sin(1.1 * t))
         pos = [mid[0] + r * math.sin(a) * math.cos(e), max(.3, mid[1] + r * math.sin(e)), mid[2] - r * math.cos(a) * math.cos(e)]
         out.append([*pos, *mid, fov])
-    return _settle(out, cast, group, alone, tall, flip, alone and kind == "close")
+    return _settle(out, cast, group, alone, tall, flip, alone and kind in ("close", "push_in"))  # cảnh tình cảm: mặt người này quan trọng hơn người kia
