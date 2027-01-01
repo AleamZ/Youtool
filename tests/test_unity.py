@@ -108,7 +108,7 @@ def test_a_missing_licence_is_waited_for(fake, monkeypatch):
     """No licence is not the video's fault: the job waits and comes back, and waiting never uses up its tries."""
     from app import activity, engine
     (fake / "fail").write_text("No valid Unity Editor license found"); runs = lambda: len((fake / "runs").read_text())
-    vid = db.insert("videos", title="Phim", angle="", format="short", status="scripted", publish_at=time.time())
+    vid = db.insert("videos", title="Phim", angle="", format="short", status="scripted", script="{}", publish_at=time.time())
     monkeypatch.setitem(engine.JOBS, "render", lambda v: unity.render([{"folder": str(fake / "c"), "frames": 1}])); db.enqueue("render", vid)
     job = lambda: db.one("SELECT * FROM jobs WHERE kind='render' AND ref=?", vid)
     for i in range(6):
