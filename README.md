@@ -47,6 +47,7 @@ Sáu bước, mỗi bước tự đánh dấu khi xong: chuẩn bị máy, bộ 
 
 - **Tổng quan**: việc cần bạn, video kế tiếp, chọn **Chờ tôi duyệt** hay **AI tự đăng**, số liệu và mục tiêu.
 - **Video**: video cần xem, sắp đăng và đã đăng. Yêu cầu thêm một video ở đây.
+- **Lịch đăng**: lịch tháng của video đã đăng và sắp đăng. Bấm vào video để xem hoặc đổi giờ.
 - **Kế hoạch**: mục tiêu, chủ đề, lịch đăng, ngôn ngữ và chiến lược của AI.
 - **Kết quả**: biểu đồ, số liệu từng video và báo cáo hằng ngày.
 - **Cài đặt**: kênh, bộ não AI, giọng đọc, chế độ đăng, dựng hình, hạn mức, nhật ký, MCP và mật khẩu.
