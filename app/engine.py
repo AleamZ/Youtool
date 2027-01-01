@@ -606,8 +606,7 @@ def edit_video(vid, lang: str, new: dict) -> bool:
         c = db.conn()
         c.execute("BEGIN IMMEDIATE")  # việc đăng không chen vào giữa được
         try:
-            if db.one("SELECT 1 FROM outputs WHERE video_id=? AND (youtube_id IS NOT NULL OR upload_url IS NOT NULL)", vid) or db.one("""SELECT 1 FROM jobs WHERE status='running'
-                    AND ((kind='render' AND ref=?) OR (kind='publish' AND ref IN(SELECT id FROM outputs WHERE video_id=?)))""", vid, vid):
+            if busy(vid):
                 raise ValueError("Video đang được dựng hoặc đang đăng, chưa sửa được")
             if db.one("SELECT script FROM videos WHERE id=?", vid)["script"] != v["script"]:
                 raise ValueError("Kịch bản vừa thay đổi, hãy tải lại trang")
@@ -642,12 +641,60 @@ def edit_video(vid, lang: str, new: dict) -> bool:
     return bool(drawn)
 
 
-def set_time(vid, text: str):
-    """text is the owner's local time, YYYY-MM-DDTHH:MM."""
+def rewrite(vid, want: str) -> str:
+    """Change a script the way the owner asked, keeping the finished scenes that stay the same when the shape allows it."""
+    v = db.one("SELECT * FROM videos WHERE id=?", vid)
+    if not want.strip():
+        raise ValueError("Thiếu yêu cầu sửa")
+    if not v["script"]:
+        if v["status"] not in ("planned", "needs_script", "failed"):
+            raise ValueError("Video này không sửa được nữa")
+        db.update("videos", vid, angle=f"{v['angle']}\nYêu cầu của chủ kênh: {want}"[:2000])
+        return f"Video #{vid} chưa có kịch bản, đã ghi yêu cầu để dùng khi viết"
+    if v["status"] not in EDITABLE:
+        raise ValueError("Video này không sửa được nữa")
+    old = db.loads(v["script"])["main"]
+    s = normalize(ai.ask(Script, RULES, script_prompt(v) + f"\nĐây là kịch bản hiện có. Sửa theo yêu cầu của chủ kênh: {want}\n"
+                         "Yêu cầu về độ dài của chủ kênh được ưu tiên. Giữ nguyên từng chữ những cảnh không bị yêu cầu đổi.\n" + data(old), "sửa kịch bản").model_dump())
+    r = review(v, s)
+    if not r.ok:
+        raise ValueError("Bản sửa chưa đạt kiểm duyệt nên chưa áp dụng: " + "; ".join(r.issues)[:250])
+    fixed = ("visual", "objects", "video_prompt")
+    if s["sources"] == old["sources"] and len(s["scenes"]) == len(old["scenes"]) and all(a[k] == b[k] for a, b in zip(s["scenes"], old["scenes"]) for k in fixed):
+        again = edit_video(vid, "", s)
+        return f"Đã sửa kịch bản video #{vid}" + (", đang dựng lại cảnh đã đổi" if again else "")
+    replace_script(vid, s, r, v["script"])
+    return f"Đã viết lại kịch bản video #{vid}, đang dựng lại"
+
+
+def replace_script(vid, s: dict, r: Review | None, was: str | None):
+    """A whole new script. `was` is the script it was based on, so a change made meanwhile is not lost."""
+    with EDIT:
+        if busy(vid):
+            raise ValueError("Video đang được dựng hoặc đang đăng, chưa sửa được")
+        if db.one("SELECT script FROM videos WHERE id=?", vid)["script"] != was:
+            raise ValueError("Kịch bản vừa thay đổi ở nơi khác, hãy thử lại")
+        db.update("videos", vid, status="scripted", approved=0)  # từ đây việc đăng không lấy bản cũ nữa
+        db.run("DELETE FROM outputs WHERE video_id=?", vid)
+        shutil.rmtree(db.DATA / "videos" / str(vid), ignore_errors=True)
+        save_script(vid, s, r)
+
+
+def busy(vid) -> bool:
+    return bool(db.one("SELECT 1 FROM outputs WHERE video_id=? AND (youtube_id IS NOT NULL OR upload_url IS NOT NULL)", vid) or db.one("""SELECT 1 FROM jobs WHERE status='running'
+        AND ((kind='render' AND ref=?) OR (kind='publish' AND ref IN(SELECT id FROM outputs WHERE video_id=?)))""", vid, vid))
+
+
+def local_time(text: str) -> float:
+    """The owner's local time, YYYY-MM-DDTHH:MM."""
     try:
-        t = datetime.strptime(text[:16], "%Y-%m-%dT%H:%M").replace(tzinfo=config.tz()).timestamp()
+        return datetime.strptime(text[:16].replace(" ", "T"), "%Y-%m-%dT%H:%M").replace(tzinfo=config.tz()).timestamp()
     except ValueError:
         raise ValueError("Giờ đăng chưa đúng") from None
+
+
+def set_time(vid, text: str):
+    t = local_time(text)
     if not db.run("UPDATE videos SET publish_at=? WHERE id=? AND status NOT IN('published','cancelled')", t, vid):
         raise ValueError("Video này không đổi giờ đăng được nữa")
 

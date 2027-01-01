@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import ai, config, db, engine, mcp_server, media, studio, tools, voice, youtube
+from . import ai, chat, config, db, engine, mcp_server, media, studio, tools, voice, youtube
 
 STATIC = Path(__file__).with_name("static")
 mcp_app = None
@@ -25,6 +25,7 @@ async def lifespan(_):
     mcp_app = mcp_server.asgi()
     config.bootstrap()
     tools.refresh_path()
+    chat.recover()
     threads = engine.start() if os.environ.get("YOUTOOL_ENGINE", "1") == "1" else []
     async with mcp_server.mcp.session_manager.run():
         yield
@@ -220,6 +221,30 @@ def video_action(vid: int, action: str):
     return {"ok": True}
 
 
+class Say(BaseModel):
+    text: str
+
+
+@web.get("/api/chat", dependencies=OWNER)
+def chat_list(channel: int = 0):
+    return chat.messages(channel)
+
+
+@web.post("/api/chat", dependencies=OWNER)
+def chat_send(b: Say, channel: int = 0):
+    return {"id": chat.send(b.text, channel)}
+
+
+class Answer(BaseModel):
+    yes: bool
+
+
+@web.post("/api/chat/{mid}/{n}", dependencies=OWNER)
+def chat_confirm(mid: int, n: int, b: Answer):
+    chat.confirm(mid, n, b.yes)
+    return {"ok": True}
+
+
 @web.post("/api/run/{kind}", dependencies=OWNER)
 def run_now(kind: str, channel: int = 0):
     if kind not in ("report", "stats", "strategy"):
@@ -412,6 +437,7 @@ def channel_remove(cid: int):
         for t in ("goals", "campaigns", "videos"):
             db.run(f"UPDATE {t} SET channel_id=NULL WHERE channel_id=?", cid)
         db.run("UPDATE OR IGNORE reports SET channel_id=0 WHERE channel_id=?", cid)
+    db.run("DELETE FROM chat WHERE channel_id=?", cid)
     db.run("DELETE FROM channels WHERE id=?", cid)
     if ch["is_main"]:
         db.run("UPDATE channels SET is_main=1 WHERE id=(SELECT MIN(id) FROM channels)")

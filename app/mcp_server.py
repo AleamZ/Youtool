@@ -73,15 +73,10 @@ def get_video(video_id: int) -> dict:
 @mcp.tool()
 def submit_script(video_id: int, script: Script) -> str:
     """Nộp kịch bản cho video đang ở trạng thái planned, needs_script hoặc held. Việc dựng hình bắt đầu ngay."""
-    v = db.one("SELECT status FROM videos WHERE id=?", video_id)
+    v = db.one("SELECT status,script FROM videos WHERE id=?", video_id)
     if not v or v["status"] not in ("planned", "needs_script", "held"):
         raise ValueError("Video không ở trạng thái nhận kịch bản")
-    if db.one("SELECT 1 FROM outputs WHERE video_id=? AND (upload_url IS NOT NULL OR youtube_id IS NOT NULL)", video_id):
-        raise ValueError("Video đã bắt đầu tải lên YouTube")
-    import shutil
-    shutil.rmtree(db.DATA / "videos" / str(video_id), ignore_errors=True)
-    db.run("DELETE FROM outputs WHERE video_id=?", video_id)
-    engine.save_script(video_id, engine.normalize(script.model_dump()), None)
+    engine.replace_script(video_id, engine.normalize(script.model_dump()), None, v["script"])
     engine.kick()
     return "Đã nhận kịch bản, bắt đầu dựng"
 

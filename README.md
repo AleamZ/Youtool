@@ -43,6 +43,10 @@ Sáu bước, mỗi bước tự đánh dấu khi xong: chuẩn bị máy, bộ 
 
 Ở trang **Video**, bấm **Xem và sửa**: xem video, sửa tiêu đề, mô tả, thẻ, giờ đăng, chọn một trong ba ảnh bìa, sửa chữ và lời đọc từng cảnh. Chỉ cảnh đã sửa được đọc và dựng lại. Sửa kịch bản thì video cần duyệt lại nếu bạn chọn duyệt tay, và các bản dịch được làm lại nếu sửa bản gốc.
 
+## Chat để ra lệnh
+
+Nút **Chat với AI** có ở mọi trang. Nhắn bằng lời thường để thêm video, sửa kịch bản, đổi tiêu đề, giờ đăng, mục tiêu, lịch, tạm dừng, chạy tiếp hoặc hỏi tình hình. Mỗi lệnh hiện kết quả thật bên dưới câu trả lời. Duyệt đăng, hủy video, lập lại chiến lược, chuyển sang công khai và tắt duyệt tay cần bạn bấm **Xác nhận**. Chat không đổi được khóa API và hạn mức chi tiêu. Mỗi tin nhắn tính vào hạn mức AI trong ngày, và chat vẫn dùng được khi hệ thống đang tạm dừng.
+
 ## Thử trước, không cần key
 
 Mục **Kết nối**, chọn bộ não **Chạy thử, không cần key**. Thêm một mục tiêu rồi bấm **Bắt đầu tự vận hành**. Phần mềm dựng một Shorts mẫu với tiếng thử và không đăng lên YouTube.
