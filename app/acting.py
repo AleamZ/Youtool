@@ -63,6 +63,7 @@ class Shot(M):
     narration: str = Field(description="Đúng những gì được nói thành tiếng trong cảnh, 1-2 câu, của một người duy nhất. Không ghi tên người nói")
     cast: list[Acting] = Field(description="1-4 nhân vật có mặt")
     things: list[Thing] = Field(description="0-2 món đồ mà lời nói của cảnh này nhắc tới là đang có ở đó; [] nếu không nhắc món nào")
+    light: Literal["", "day", "dusk", "night"] = Field("", description="Lúc diễn ra cảnh này nếu khác với light của bối cảnh: bình minh, hoàng hôn là dusk; '' là như bối cảnh")
     camera: Camera
     focus: str = Field(description="Tên nhân vật máy quay theo, '' là tất cả")
     pause: float = Field(description="Số giây diễn không lời sau lời kể, 0-3")
@@ -135,7 +136,8 @@ class Eyes(M):
 # ---- dự án có diễn viên không ------------------------------------------------------
 def can_act() -> bool:
     import shutil
-    return unity.stage() and bool(shutil.which("blender"))
+    from . import stage
+    return bool(shutil.which("blender")) and (stage.ready() or unity.stage())
 
 
 def actors(pid) -> list[dict]:
@@ -154,7 +156,7 @@ def style(p) -> str:
     return "story_wait" if p and want == "story" else "explain"
 
 
-STYLE = ("\nKIỂU VIDEO: phim ngắn 3D dựng bằng Unity, do chính các nhân vật có sẵn của sản phẩm diễn. Mỗi video là một câu chuyện nhỏ hoặc một khoảnh khắc đáng yêu, hài hước, hồi hộp trong thế giới của sản phẩm: "
+STYLE = ("\nKIỂU VIDEO: phim ngắn 3D, do chính các nhân vật có sẵn của sản phẩm diễn. Mỗi video là một câu chuyện nhỏ hoặc một khoảnh khắc đáng yêu, hài hước, hồi hộp trong thế giới của sản phẩm: "
          "có nhân vật muốn điều gì đó, gặp trở ngại, có diễn biến bất ngờ và kết rõ. Không làm video giải đáp, hỏi đáp, hướng dẫn, danh sách mẹo, so sánh hay thẻ chữ.\n")
 
 
@@ -219,7 +221,7 @@ def script(s: dict, pid) -> dict:
             if a["name"] in (says, c["focus"]) and a["start"].startswith("off") and a["end"].startswith("off"):
                 a["end"] = next(x for x in ("center", "left", "right", "back") if x not in [b["end"] for b in cast.values()])
         scenes.append({"narration": c["narration"], "visual": "act", "heading": c["place"][:60], "points": [], "stat": "", "bars": [], "objects": [], "video_prompt": "",
-                       "act": {"place": places[c["place"]], "cast": list(cast.values()), "camera": c["camera"], "focus": c["focus"] or says, "speaker": says, "things": [{"model": n, "spot": x["spot"], "size": round(max(.2, min(3.0, x["size"])), 2)} for x in c.get("things") or [] if (n := _num(x["model"])) in stuff][:2], "pause": round(max(0.0, min(3.0, c["pause"])), 1), "n": i}})
+                       "act": {"place": {**places[c["place"]], "light": c.get("light") or places[c["place"]]["light"]}, "cast": list(cast.values()), "camera": c["camera"], "focus": c["focus"] or says, "speaker": says, "things": [{"model": n, "spot": x["spot"], "size": round(max(.2, min(3.0, x["size"])), 2)} for x in c.get("things") or [] if (n := _num(x["model"])) in stuff][:2], "pause": round(max(0.0, min(3.0, c["pause"])), 1), "n": i}})
     return {"title": s["title"], "description": s["description"], "tags": s["tags"], "thumbnail_text": s["thumbnail_text"], "sources": [], "realistic_ai": False, "scenes": scenes, "story": s}
 
 
@@ -650,7 +652,7 @@ def _seen(row, p, half, low, high, tall):
     return (x - half) / (d * wide), (x + half) / (d * wide), y0 / (d0 * tv), y1 / (d1 * tv)
 
 
-def _settle(out, cast, group, close, tall, flip, tight=False):
+def _settle(out, cast, group, close, tall, flip, tight=False, star=""):
     """Move the whole shot back or sideways until nobody is sliced by the edge, heads are inside and the logo's corner is free."""
     th = math.tan(math.radians(18)) * (9 / 16 if tall else 16 / 9)
     corner = (.44, .97, .81, .94) if tall else (.68, .97, .71, .94)
@@ -669,9 +671,13 @@ def _settle(out, cast, group, close, tall, flip, tight=False):
     lead = group[0]
     friend = next((c for c in cast if close and c is not lead and c["a"]["name"] == lead["a"]["look_at"]), None)
 
-    def moved(row, zoom, pan):
+    stars = [c for c in cast if c["a"]["name"] == star or c is lead]
+
+    def moved(row, zoom, pan, turn=0):
         pos, mid = row[:3], row[3:6]
         away = [(a - b) * zoom for a, b in zip(pos, mid)]
+        sn, cs = math.sin(math.radians(turn)), math.cos(math.radians(turn))
+        away[0], away[2] = away[0] * cs - away[2] * sn, away[0] * sn + away[2] * cs
         flat = math.hypot(away[0], away[2]) or 1e-6
         by = pan * math.sqrt(sum(a * a for a in away)) * th
         side = [-away[2] / flat * by, 0, away[0] / flat * by]
@@ -683,9 +689,21 @@ def _settle(out, cast, group, close, tall, flip, tight=False):
         p = c["path"][f]
         return _seen(row, (p[0] - g["neckX"] * h * .7, p[1], p[2]), g["head"] * h, g["neck"] * h, h, tall)
 
-    def cost(zoom, pan):
-        bad, cover = 0.0, 0
-        rows = {f: moved(out[f], zoom, pan) for f in picks}
+    def hidden(rows):
+        """How much of the faces that matter is behind somebody standing closer."""
+        worst = 0.0
+        for f, row in rows.items():
+            deep = lambda c: sum((c["path"][f][k] - row[k]) * (row[3 + k] - row[k]) for k in range(3))
+            for s in stars:
+                face = faces(row, s, f)
+                for c, half, _ in who:
+                    if c is not s and face and deep(c) < deep(s) and (b := _seen(row, c["path"][f], half * .8, 0, c["h"], tall)):
+                        worst += max(0, min(face[1], b[1]) - max(face[0], b[0])) * max(0, min(face[3], b[3]) - max(face[2], b[2])) / max(1e-6, (face[1] - face[0]) * (face[3] - face[2]))
+        return worst / len(rows)
+
+    def cost(zoom, pan, turn=0):
+        rows = {f: moved(out[f], zoom, pan, turn) for f in picks}
+        bad, cover = hidden(rows) * 2 * len(picks) + abs(turn) * .01 * len(picks), 0
         for c, half, still in who:
             mine = any(c is x for x in group)
             for f in still:
@@ -714,8 +732,12 @@ def _settle(out, cast, group, close, tall, flip, tight=False):
         return bad / len(picks) * 2 + cover / len(picks) * .5 + (zoom - 1) * .9 + abs(pan) * .5, cover
 
     zooms = (1, 1.1, 1.2, 1.3, 1.45, 1.6, 1.8, 2.1)
-    (_, cover), zoom, pan = min(((cost(z, p), z, p) for z in (zooms[:3] if tight else zooms[:7] if close else zooms) for p in (0, -.15, .15, -.3, .3, -.45, .45)), key=lambda x: x[0][0])
-    return [moved(r, zoom, pan) for r in out], not cover
+    best = lambda *turns: min(((cost(z, p, a), z, p, a) for a in turns for z in (zooms[:3] if tight else zooms[:7] if close else zooms) for p in (0, -.15, .15, -.3, .3, -.45, .45)), key=lambda x: x[0][0])
+    got = best(0)
+    if hidden({f: moved(out[f], *got[1:]) for f in picks}) > .1:  # có người đứng chắn mặt: cho máy vòng sang bên
+        got = min(got, best(-16, 16, -32, 32), key=lambda x: x[0][0])
+    (_, cover), *move = got
+    return [moved(r, *move) for r in out], not cover
 
 
 def _camera(act, cast, frames, secs, tall, things=(), flip=False) -> tuple[list[list[float]], bool]:
@@ -779,4 +801,4 @@ def _camera(act, cast, frames, secs, tall, things=(), flip=False) -> tuple[list[
         a, e = math.radians(ang), math.radians(up + .3 * math.sin(1.1 * t))
         pos = [mid[0] + r * math.sin(a) * math.cos(e), max(.3, mid[1] + r * math.sin(e)), mid[2] - r * math.cos(a) * math.cos(e)]
         out.append([*pos, *mid, fov])
-    return _settle(out, cast, group, alone, tall, flip, alone and kind in ("close", "push_in"))  # cảnh tình cảm: mặt người này quan trọng hơn người kia
+    return _settle(out, cast, group, alone, tall, flip, alone and kind in ("close", "push_in"), act.get("speaker", ""))  # cảnh tình cảm: mặt người này quan trọng hơn người kia

@@ -18,7 +18,7 @@ HELP = {
     "video_add": "thêm video vào lịch: id = số dự án hoặc 0, title, text = góc nhìn, format long/short, value = giờ đăng nếu chủ kênh nêu",
     "video_read": "đọc kịch bản và chi tiết: id",
     "video_rewrite": "sửa kịch bản: id, text = yêu cầu sửa, ghi đủ ý của chủ kênh kể cả độ dài theo phút. Video chưa có kịch bản thì bắt đầu viết ngay theo yêu cầu này",
-    "video_replot": "bỏ cốt truyện hiện tại và viết một truyện khác hẳn cho phim nhân vật 3D: id, text = ý muốn của chủ kênh nếu có. Dùng khi họ chê truyện dở hoặc muốn truyện khác; chỉ sửa vài chỗ thì dùng video_rewrite",
+    "video_replot": "bỏ cốt truyện hiện tại và viết một truyện khác hẳn cho phim nhân vật 3D: id, text = ý muốn của chủ kênh nếu có. Dùng khi họ chê truyện dở, muốn truyện khác, hoặc bảo làm lại, viết lại cả kịch bản mà không nói giữ cốt truyện. Chỉ sửa vài chỗ thì dùng video_rewrite",
     "rush": "làm ngay, trước mọi việc khác và không đợi gần ngày đăng; giờ đăng giữ nguyên: key = video hoặc step, id = số video hoặc số bước",
     "comic_draw": "vẽ truyện tranh xem trước cho video đã có kịch bản: id. Video mới tự có truyện tranh, không cần gọi",
     "comic_ok": "chủ kênh đã xem truyện tranh và nói rõ là đồng ý dựng video: id. Muốn sửa truyện thì dùng video_rewrite",

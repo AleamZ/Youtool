@@ -210,7 +210,7 @@ for n, arm in (("character", 1), ("creature", 0), ("building", 0)):
     config.put("ai_provider", "demo")
     clips = media.narrate(s, "vi", work); specs = media.act_shots(s, clips, (64, 112), pid, work)
     assert len(specs) == 2 and media.unity_prepare(s, (64, 112), media.PALETTES[0], specs)
-    config.put("engine_3d", "blender"); assert acting.can_act() and not media.unity_prepare(s, (64, 112), media.PALETTES[0], specs); config.put("engine_3d", "auto")  # chọn Blender không tắt phim nhân vật
+    config.put("engine_3d", "blender"); keep, media.act_clips = media.act_clips, lambda c: None; assert acting.can_act() and not media.unity_prepare(s, (64, 112), media.PALETTES[0], specs); media.act_clips = keep; config.put("engine_3d", "auto")  # chọn Blender không tắt phim nhân vật
     c = json.loads(job.read_text()); assert c["frames"] * 7 == len(c["camera"]) and c["actors"][0]["body"] == "mermaid" and c["props"]
     import struct
     b = Path(c["actors"][0]["mesh"]).read_bytes(); at = 4; masks = []
@@ -250,3 +250,16 @@ def test_long_film_is_written_in_parts(sea, monkeypatch):
 @pytest.mark.parametrize("text,n", [("tối thiểu 15 phút, mục tiêu 17–20 phút", 18), ("dài 10 phút. Yêu cầu: mục tiêu 18 phút", 18), ("tập 1 tôi muốn ít nhất phải 15 phút", 15), ("kể 5 phút trước bão", 0), ("3 phút đầu thật hay", 0), ("", 0)])
 def test_length_in_words(text, n):
     assert engine.minutes(text) == n
+
+
+def test_nobody_stands_before_the_speaker_and_light_follows_the_shot():
+    g, far = {**acting.plain_rig((.7, 1, .4)), "body": "mermaid"}, 0
+    def who(n, at, h): return {"name": n, "model": 1, "height": h, "start": at, "end": at, "actions": ["talk"], "look_at": "camera", "voice": "girl"}
+    from app import comic
+    for cam in ("medium", "low_angle", "wide"):
+        for n in (1, 2):
+            cast = [who("A", "back", 1.1), who("B", "center", 1.5)]
+            act = {"n": n, "camera": cam, "focus": "A", "speaker": "A", "cast": cast, "pause": 0, "place": {"kind": "underwater", "light": "day", "pieces": [], "scatter": []}, "things": []}
+            p = acting.perform(act, {1: g}, 2, False)
+            s = comic._heads(p["camera"][-7:], [{"height": c["height"], "wide": .35, "f": f[-len(acting.CHANNELS):], **{k: g[k] for k in ("waist", "neck", "neckX", "head", "eyes", "mouth")}} for c, f in zip(cast, p["cast"])], False)[0]
+            assert s and s[1] > .7, (cam, n, s)

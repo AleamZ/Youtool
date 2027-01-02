@@ -148,7 +148,7 @@ def plan(v, p, world: dict, system: str, lang: str, n: int, want="", avoid="") -
     best = ideas.options[ideas.best - 1]
     turns = "4-6" if v["format"] == "short" else f"{max(6, n)}-{max(8, n + 4)}"
     plot = ai.ask(Plot, system, f"Bạn là biên kịch trưởng. Từ ý tưởng đã chọn, dựng cốt truyện hoàn chỉnh cho phim 3D {size}, viết bằng {lang}: {turns} bước ngoặt, mỗi bước là hệ quả của bước trước ('vì thế', 'nhưng', không phải 'rồi'), cái giá tăng dần. "
-                  "Sửa luôn chỗ yếu đã nêu. Nhân vật tự gây ra rắc rối vì tật của mình và tự quyết định ở cao trào. Hài đến từ tính cách. Kết bất ngờ nhưng đã cài trước.\n" + limits + ask
+                  "Sửa luôn chỗ yếu đã nêu. Rắc rối chính nổ ra ngay ở bước 1 hoặc 2. Một trò chỉ lặp tối đa ba lần, lần sau phải leo thang hoặc đổi nghĩa. Nhân vật tự gây ra rắc rối vì tật của mình và tự quyết định ở cao trào. Hài đến từ tính cách. Kết bất ngờ nhưng đã cài trước.\n" + limits + ask
                   + read(*PLOT, f"genre-craft/references/{ideas.genre}", *([f"genre-craft/references/{family}"] if family else []), *(["plot-structure/references/short-story-form"] if n <= 6 else []))
                   + engine.data({**about, "y_tuong_da_chon": best.model_dump(), "the_loai": ideas.genre}), "cốt truyện")
     return {**plot.model_dump(), "genre": ideas.genre}
@@ -164,7 +164,7 @@ def brief(plot: dict) -> str:
 def judge(system: str, s: dict, plot: dict) -> Reading:
     """A first viewer who owes the writer nothing."""
     from . import engine
-    lines = [f"{i}. [{c['place']}; {c['camera']}] {c['speaker'] or 'Người kể'}: {c['narration']} ({', '.join(a['who'] + ' ' + '+'.join(a['actions']) for a in c['cast'])})" for i, c in enumerate(s["story"]["shots"], 1)]
+    lines = [f"{i}. [{c['place']}{', ' + c['light'] if c.get('light') else ''}; {c['camera']}] {c['speaker'] or 'Người kể'}: {c['narration']} ({', '.join(a['who'] + ' ' + '+'.join(a['actions']) for a in c['cast'])})" for i, c in enumerate(s["story"]["shots"], 1)]
     return ai.ask(Reading, system, "Bạn là khán giả khó tính xem thử phim này lần đầu, không nể người viết. Chấm câu chuyện: mở đầu có kéo vào không, có chỗ nào chùng, nhân vật có tự gây rắc rối và tự quyết định không, lời thoại có giống người thật và phân biệt được từng người không, "
-                  "có buồn cười hay xúc động thật không, kết có xứng đáng không, có bước ngoặt nào trong cot_truyen bị bỏ hay làm nhạt không. Chỉ nêu lỗi đáng sửa.\n" + read(*READER)
+                  "có buồn cười hay xúc động thật không, kết có xứng đáng không, rắc rối chính có tới trong khoảng 1/10 đầu phim không, có trò hay câu cửa miệng nào lặp quá ba lần mà không leo thang không, giờ giấc trong lời có khớp light không, có bước ngoặt nào trong cot_truyen bị bỏ hay làm nhạt không. Chỉ nêu lỗi đáng sửa.\n" + read(*READER)
                   + engine.data({"cot_truyen": plot, "phim": lines}), "đọc thử truyện")

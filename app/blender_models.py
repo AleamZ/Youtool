@@ -65,7 +65,8 @@ def meshes(spec):
     """Import a file and leave nothing but painted, unparented meshes."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     load(spec["file"])
-    obs = [o for o in bpy.context.scene.objects if o.type == "MESH" and len(o.data.polygons)]
+    shapes = {b.custom_shape for a in bpy.context.scene.objects if a.type == "ARMATURE" for b in a.pose.bones}  # hình vẽ cho xương, không thuộc về mô hình
+    obs = [o for o in bpy.context.scene.objects if o.type == "MESH" and len(o.data.polygons) and o not in shapes]
     low = [o for o in obs if not re.search(r"_LOD[1-9]$|collider|_col$", o.name, re.I)]
     obs = low or obs
     if not obs:
@@ -241,6 +242,37 @@ def borrowed(spec):
     return tree, [v for _, v in pts]
 
 
+def whole(me, side):
+    """Arms in one piece: a point goes with its neighbours, so no lone triangle of a fin or of hair is dragged along by a hand."""
+    same, join = {}, {}
+    key = [same.setdefault(tuple(round(c, 5) for c in v.co), len(same)) for v in me.vertices]  # đường nối ảnh tách đôi điểm, gộp lại
+    val = [0.0] * len(same)
+    for k, s in zip(key, side):
+        val[k] = s
+    for e in me.edges:
+        a, b = key[e.vertices[0]], key[e.vertices[1]]
+        if a != b:
+            join.setdefault(a, set()).add(b)
+            join.setdefault(b, set()).add(a)
+    for _ in range(6):
+        val = [v if not (n := join.get(i)) else max((-1.0, 0.0, 1.0), key=lambda s: sum(val[j] == s for j in n) + .5 * (v == s)) for i, v in enumerate(val)]
+    seen, full = set(), {s: val.count(s) for s in (-1.0, 1.0)}
+    for i, s in enumerate(val):
+        if not s or i in seen:
+            continue
+        part, todo = {i}, [i]
+        while todo:
+            for j in join.get(todo.pop(), ()):
+                if j not in part and val[j] == s:
+                    part.add(j)
+                    todo.append(j)
+        seen |= part
+        if len(part) < full[s] * .04:  # mảnh vụn lạc ngoài cánh tay
+            for j in part:
+                val[j] = 0.0
+    return [val[k] for k in key]
+
+
 def lend(obs, marks):
     at, out = box(obs), {}
     for o in obs:
@@ -249,6 +281,9 @@ def lend(obs, marks):
             got = marks[0].find_n(at(o.matrix_world @ v.co), 4)
             w = [1 / (d + 1e-4) for _, _, d in got]
             near.append([sum(marks[1][i][k] * a for (_, i, _), a in zip(got, w)) / sum(w) for k in range(3)])
+            near[-1][2] = float(round(near[-1][2])) if got[0][2] < .1 else 0.0  # xa quá thì không phải tay
+        for n, s in zip(near, whole(o.data, [n[2] for n in near])):
+            n[2] = s
         out[o.name] = [[near[l.vertex_index][k] for l in o.data.loops] for k in range(3)]
     return out
 

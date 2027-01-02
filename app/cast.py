@@ -10,7 +10,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, Field
 
-from . import acting, ai, config, db, film, gen, local, media, project, unity, voice
+from . import acting, ai, config, db, film, gen, local, media, project, stage, unity, voice
 
 KEEP = 6  # số cảnh quay thử giữ lại cho mỗi dự án
 LOCK = threading.Lock()
@@ -88,7 +88,7 @@ def public(pid) -> dict:
         items.append({"id": x["id"], "name": x["name"] or local._stem(x["rel"]), "what": x["what"], "role": x["role"], "v": f"{int(x['mtime']) + x['turn']}{local._film(x)[:6]}", "shot": local._shot(pid, x["id"]).exists(),
                       "rig": rig if "mouth" in rig else None, "size": size, "film": {k: film.of(x).get(k) for k in ("glb", "on", "asked", "error")}, "voices": {k: v[str(x["id"])] for k, v in voices.items() if str(x["id"]) in v}})
     takes = [{"at": int(f.stem), **db.loads(f.read_text(encoding="utf-8"), {})} for f in sorted(_takes(pid).glob("*.json"), reverse=True) if f.with_suffix(".mp4").exists()]
-    return {"items": items, "langs": _langs(pid), "sets": len(acting.sets(pid)), "takes": takes, "voice": bool(config.get("elevenlabs_key")), "blender": bool(shutil.which("blender")), "unity": unity.stage(),
+    return {"items": items, "langs": _langs(pid), "sets": len(acting.sets(pid)), "takes": takes, "voice": bool(config.get("elevenlabs_key")), "blender": bool(shutil.which("blender")), "unity": acting.can_act(),
             "film": film.public(pid), "busy": {**state} if state["pid"] == pid else {"do": "khac" if state["do"] else "", "error": ""}}
 
 
@@ -103,7 +103,7 @@ def _start(do, pid, xid, fn):
         err = note = ""
         try:
             note = fn() or ""
-        except (ValueError, OSError, KeyError, ai.AIError, ai.CapReached, voice.VoiceError, gen.GenError, media.RenderError, unity.UnityError, httpx.HTTPError) as e:
+        except (ValueError, OSError, KeyError, ai.AIError, ai.CapReached, voice.VoiceError, gen.GenError, media.RenderError, unity.UnityError, stage.StageError, httpx.HTTPError) as e:
             err = str(e) or type(e).__name__
         except Exception as e:  # không để trang chờ mãi
             err = f"{type(e).__name__}: {e}"[:300]
@@ -227,9 +227,9 @@ def shoot(pid, t: Take):
                 note = "Chưa có ElevenLabs API key nên cảnh thử không có tiếng và miệng không cử động." if text else ""
             size = (540, 960) if t.tall else (960, 540)
             spec = media.act_shots({"scenes": [sc]}, [(aud, caps)], size, pid, work)[0]
-            media.unity_clips([spec])
+            media.act_clips([spec])
             secs, out = voice.duration(aud) + .35 + sc["act"]["pause"], work / "x.mp4"
-            media.ff("-i", media._cache("unity", spec), "-i", aud, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", "aresample=48000,apad", "-c:a", "aac", "-b:a", "160k", "-t", f"{secs:.3f}", "-movflags", "+faststart", out)
+            media.ff("-i", media.act_cache(spec), "-i", aud, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", "aresample=48000,apad", "-c:a", "aac", "-b:a", "160k", "-t", f"{secs:.3f}", "-movflags", "+faststart", out)
             out.replace(_takes(pid) / f"{at}.mp4")
             (_takes(pid) / f"{at}.json").write_text(json.dumps({"take": t.model_dump(), "who": ", ".join(c["name"] for c in sc["act"]["cast"])}, ensure_ascii=False), encoding="utf-8")
             for f in sorted(_takes(pid).glob("*.json"), reverse=True)[KEEP:]:

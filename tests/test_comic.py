@@ -91,7 +91,7 @@ def test_still_shows_whoever_speaks():
         act = {"n": 1, "camera": cam, "focus": "A", "speaker": "A", "cast": cast, "pause": .3, "place": {"kind": "underwater", "light": "day", "pieces": [], "scatter": []}, "things": []}
         p = acting.perform(act, {1: g}, 3.5, tall)
         spec = {"frames": p["frames"], "width": 9 if tall else 16, "height": 16 if tall else 9, "camera": p["camera"], "actors": [{"height": c["height"], "f": f, **{k: g[k] for k in ("waist", "neck", "neckX", "head", "eyes", "mouth")}} for c, f in zip(cast, p["cast"])]}
-        s = comic._still(spec, act); box, seen = comic._heads(s["camera"], s["actors"], tall)[0]; assert seen > .6, cam
+        s = comic._still(spec, act); box, seen, _ = comic._heads(s["camera"], s["actors"], tall)[0]; assert seen > .6, cam
         # lời không đè lên mặt người nói
         size = (720, 1280) if tall else (1280, 720); im = Image.new("RGB", size, (90, 150, 190)); x = int((box[0] + box[2]) / 2 * size[0]); y = int((box[1] + box[3]) / 2 * size[1])
         out = comic._talk(im, {"act": act, "narration": "Ôi, đèn lại tắt rồi, mọi người ơi!"}, s, "vi"); assert out.getpixel((min(size[0] - 1, max(0, x)), y)) == (90, 150, 190)

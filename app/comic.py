@@ -11,7 +11,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOp
 
 from . import acting, activity, config, db, media, unity
 
-LOOK = 2  # tăng số này khi đổi cách vẽ, để khung cũ được vẽ lại
+LOOK = 3  # tăng số này khi đổi cách vẽ, để khung cũ được vẽ lại
 BATCH = 30  # số khung mỗi lần mở Unity: đủ nhiều cho nhanh, đủ ít để thấy dần và dừng được
 SIZE = {"short": (720, 1280), "long": (1280, 720)}
 
@@ -86,7 +86,7 @@ def _save(im, out: Path):
 
 
 def _heads(row, actors, tall) -> list[tuple | None]:
-    """Where each face is in the picture (left, top, right, bottom from 0 to 1) and how much of it can be seen."""
+    """Where each face is in the picture (left, top, right, bottom from 0 to 1) how much of it can be seen, and the whole body."""
     found = []
     for a in actors:
         f, h = dict(zip(acting.CHANNELS, a["f"])), a["height"]
@@ -97,9 +97,9 @@ def _heads(row, actors, tall) -> list[tuple | None]:
         p = (f["x"] - a["neckX"] * h * .7, f["y"], f["z"])
         far = sum((p[k] - row[k]) * (row[3 + k] - row[k]) for k in range(3))
         to = lambda b: b and ((b[0] + 1) / 2, (1 - b[3]) / 2, (b[1] + 1) / 2, (1 - b[2]) / 2)
-        found.append((far, to(acting._seen(row, p, half * h, low * h, h, tall)), to(acting._seen(row, p, max(.16, a["head"]) * h, 0, h, tall))))
+        found.append((far, to(acting._seen(row, p, half * h, low * h, h, tall)), to(acting._seen(row, p, max(.16, a["head"], a.get("wide", 0) * .8) * h, 0, h, tall))))
     both = lambda a, b: max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1])) / max(1e-9, (a[2] - a[0]) * (a[3] - a[1]))
-    return [box and (box, max(0.0, both(box, (0, 0, 1, 1)) - sum(both(box, body) for near, _, body in found if body and near < far - .05))) for far, box, _ in found]
+    return [box and (box, max(0.0, both(box, (0, 0, 1, 1)) - sum(both(box, body) for near, _, body in found if body and near < far - .05)), body) for far, box, body in found]
 
 
 def _still(spec: dict, act: dict) -> dict:
@@ -141,12 +141,15 @@ def _talk(im, sc, spec, lang) -> Image.Image:
     """Put the words on the picture: a bubble pointing at whoever speaks, or a caption box for the narrator, off every face."""
     W, H = im.size
     U, tall = min(W, H) / 720, H > W
-    faces, mouth = [], None
+    faces, bodies, mouth = [], [], None
     for who, head in zip(sc["act"]["cast"], _heads(spec["camera"], spec["actors"], tall)):
         if not head or not head[1]:
             continue
         box = [v * k for v, k in zip(head[0], (W, H, W, H))]
-        faces.append(box)
+        drop = (box[3] - box[1]) * .18  # cằm hay thấp hơn chỗ đo được, và lời không nên chạm miệng
+        faces.append([box[0], box[1], box[2], box[3] + drop])
+        if b := head[2]:
+            bodies.append([min(k, max(0, v * k)) for v, k in zip(b, (W, H, W, H))])
         if who["name"] == sc["act"]["speaker"] and head[1] > .35:  # người nói khuất mặt thì bóng lời không chỉ vào ai
             mouth = ((box[0] + box[2]) / 2, box[1] + (box[3] - box[1]) * .68, (box[2] - box[0]) / 2)
     says, text = sc["act"]["speaker"], sc["narration"].strip()
@@ -159,7 +162,8 @@ def _talk(im, sc, spec, lang) -> Image.Image:
     m = 16 * U
     def bad(c):
         box = (c[0], c[1], c[0] + w, c[1] + h)
-        hit = sum(max(0, min(box[2], f[2]) - max(box[0], f[0])) * max(0, min(box[3], f[3]) - max(box[1], f[1])) / max(1, (f[2] - f[0]) * (f[3] - f[1])) for f in faces)
+        over = lambda a: max(0, min(box[2], a[2]) - max(box[0], a[0])) * max(0, min(box[3], a[3]) - max(box[1], a[1]))
+        hit = sum(over(f) / max(1, (f[2] - f[0]) * (f[3] - f[1])) for f in faces) + .22 * sum(over(b) for b in bodies) / (w * h)  # che mặt thì không, che thân thì hạn chế
         far = math.hypot((c[0] + w / 2 - mouth[0]) / W, (c[1] + h / 2 - mouth[1]) / H) if mouth else c[0] / W * .1 + c[1] / H * .2
         return hit * 5 + far + (c[0] < 70 * U and box[3] > H - 60 * U)  # góc dưới bên trái là số khung
     x, y = min(((x, y) for x in {m + max(0, W - 2 * m - w) * i / 8 for i in range(9)} for y in {m + max(0, H - 2 * m - h) * i / 6 for i in range(7)}), key=bad)

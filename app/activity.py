@@ -133,7 +133,7 @@ def hold(p) -> dict | None:
     full = ai.blocked()
     if acting.style(p) == "story_wait":
         if not acting.can_act():
-            return {"text": "Phim 3D cần Unity và Blender trên máy này", "at": None}
+            return {"text": "Phim 3D cần Blender trên máy này", "at": None}
         n = db.one("SELECT COUNT(*) n, SUM(state='done') d FROM files WHERE project_id=? AND kind='model' AND state NOT IN('skip','error')", p["id"])
         if not n["n"]:
             return {"text": "Chưa có mô hình 3D nào để làm nhân vật, hãy nối thư mục game ở mục Tư liệu", "at": None}

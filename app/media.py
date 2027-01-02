@@ -15,7 +15,7 @@ import httpx
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
-from . import accounts, activity, ai, config, db, gen, unity, voice
+from . import accounts, activity, ai, config, db, gen, stage, unity, voice
 
 FPS = 30
 FAL = os.environ.get("YOUTOOL_FAL_API", "https://queue.fal.run")
@@ -266,7 +266,7 @@ def act_shots(script, clips, size, pid, work: Path, lang="") -> dict:
         for a, f in zip(act["cast"], p["cast"]):
             g = rigs[a["model"]]
             actors.append({"mesh": mesh(a["model"], True), "height": a["height"] if g["body"] not in ("fish", "whale", "ray") else a["height"] * g["size"][1] / max(g["size"]),
-                           **{k: g[k] for k in ("body", "waist", "neck", "neckX", "head", "eyes", "mouth")}, "f": f})
+                           **{k: g[k] for k in ("body", "waist", "neck", "neckX", "head", "eyes", "mouth")}, "wide": round(.5 * g["size"][0] / max(.01, g["size"][1]), 3), "f": f})
         out[i] = {"v": unity.stamp(), "kind": "act", "width": size[0], "height": size[1], "fps": acting.FILM, "frames": p["frames"], "seed": act["n"] + 1, "dark": "", "mid": "", "accent": "",
                   "look": acting.look(act["place"], tall), "props": [{**{k: v for k, v in x.items() if k != "model"}, "mesh": m} for x in p["things"] + acting.props(act["place"], tall, p["things"]) if (m := mesh(x["model"], False))],
                   "actors": actors, "camera": p["camera"], "logo": p["logo"]}
@@ -284,23 +284,53 @@ def _bin(name, rig=False) -> str:
     return str(out.resolve())
 
 
+def act_cache(spec) -> Path:
+    """Where the film of an acted scene is kept. Each engine keeps its own."""
+    return _cache("blender", {**spec, "v": stage.stamp()}) if stage.films() else _cache("unity", spec)
+
+
+def _grade(s) -> list:
+    return ["-vf", "eq=contrast=1.06:saturation=1.1,vignette=PI/11"] if s["kind"] == "act" else []
+
+
+def act_clips(specs: list[dict]) -> None:
+    """Film the acted scenes that are not in the cache yet, with the engine the owner chose."""
+    if not stage.films():
+        return unity_clips(specs)
+    todo = {act_cache(s).with_suffix(""): (act_cache(s), s) for s in specs if not act_cache(s).exists()}
+    if not todo:
+        return
+
+    def each(c):
+        out, s = todo[Path(c["folder"])]
+        tmp = out.with_suffix(".part.mp4")
+        ff("-framerate", s["fps"], "-i", Path(c["folder"]) / "f_%04d.jpg", *_grade(s), "-c:v", "libx264", "-crf", 15, "-preset", "fast", "-pix_fmt", "yuv420p", tmp)
+        tmp.replace(out)
+        shutil.rmtree(c["folder"], ignore_errors=True)
+    todo = {out.resolve(): v for out, v in todo.items()}
+    stage.render([_unpacked(s) | {"folder": str(out)} for out, (_, s) in todo.items()], each)
+
+
+def _unpacked(s) -> dict:
+    return {**s, **{k: [{**x, "mesh": _bin(x["mesh"], True)} for x in s[k]] for k in ("actors", "props") if k in s}}
+
+
 def unity_clips(specs: list[dict]) -> None:
     """Render what is not in the cache yet. One Unity start serves them all, since starting it is the slow part."""
     todo = {out: s for s in specs if not (out := _cache("unity", s)).exists()}
     if not todo:
         return
     activity.say(f"Unity đang quay {len(todo)} cảnh")
-    acts = lambda s: {k: [{**x, "mesh": _bin(x["mesh"], True)} for x in s[k]] for k in ("actors", "props") if k in s}
     broken = None
     try:
-        unity.render([{**s, **acts(s), "folder": str(out.with_suffix("").resolve()), "mesh": _bin(s["model"]) if "model" in s else ""} for out, s in todo.items()], max(2400, sum(s["frames"] for s in todo.values())))
+        unity.render([{**_unpacked(s), "folder": str(out.with_suffix("").resolve()), "mesh": _bin(s["model"]) if "model" in s else ""} for out, s in todo.items()], max(2400, sum(s["frames"] for s in todo.values())))
     except unity.UnityError as e:
         broken = e
     for out, s in todo.items():
         if broken and len(list(out.with_suffix("").glob("f_*.jpg"))) != s["frames"]:
             continue  # cảnh đã quay đủ thì giữ lại, lần sau chỉ quay phần còn thiếu
         tmp, work = out.with_suffix(".part.mp4"), out.with_suffix("")
-        ff("-framerate", s["fps"], "-i", work / "f_%04d.jpg", *(["-vf", "eq=contrast=1.06:saturation=1.1,vignette=PI/11"] if s["kind"] == "act" else []), "-c:v", "libx264", "-crf", 15, "-preset", "fast", "-pix_fmt", "yuv420p", tmp)
+        ff("-framerate", s["fps"], "-i", work / "f_%04d.jpg", *_grade(s), "-c:v", "libx264", "-crf", 15, "-preset", "fast", "-pix_fmt", "yuv420p", tmp)
         tmp.replace(out)
         shutil.rmtree(work, ignore_errors=True)
     if broken:
@@ -309,10 +339,12 @@ def unity_clips(specs: list[dict]) -> None:
 
 def unity_stills(shots: dict[Path, dict]) -> None:
     """One picture per shot, for the comic. Pictures taken before a failure are kept."""
-    fix = lambda s: {k: [{**x, "mesh": _bin(x["mesh"], True)} for x in s[k]] for k in ("actors", "props")}
-    jobs = {out: {**s, **fix(s), "folder": str(out.with_suffix("").resolve()), "mesh": ""} for out, s in shots.items()}
+    jobs = {out: {**_unpacked(s), "folder": str(out.with_suffix("").resolve()), "mesh": ""} for out, s in shots.items()}
     try:
-        unity.render(list(jobs.values()))
+        if unity.stage():
+            unity.render(list(jobs.values()))
+        else:
+            stage.render(list(jobs.values()), samples=16)
     finally:
         for out, s in jobs.items():
             if (got := Path(s["folder"]) / "f_0001.jpg").exists():
@@ -322,13 +354,19 @@ def unity_stills(shots: dict[Path, dict]) -> None:
 
 def unity_prepare(script, size, pal, acts=None) -> bool:
     """Render every 3D shot of a video plus its moving background before the scenes are put together."""
+    if acts and not stage.films() and not unity.stage():
+        raise RenderError("Cảnh có nhân vật diễn cần Blender hoặc Unity. Mở Cài đặt > Dựng hình để cài và bật cảnh 3D")
+    if acts and stage.films():
+        try:
+            act_clips(list(acts.values()))
+        except stage.StageError as e:
+            raise RenderError(str(e)) from None
+        acts = None
     plain = unity.chosen()
-    if not plain and not (acts and unity.stage()):
-        if acts:
-            raise RenderError("Cảnh có nhân vật diễn cần Unity. Mở Cài đặt > Dựng hình để cài Unity và bật cảnh 3D")
+    if not plain and not acts:
         return False
-    try:  # chủ kênh chọn Blender thì chỉ cảnh 3D đơn giản đổi sang Blender, nhân vật diễn vẫn cần Unity
-        unity_clips(list(acts.values()) if not plain else list((acts or {}).values()) + ([unity_spec("backdrop", size, pal, 10)] if any(s["visual"] != "act" for s in script["scenes"]) else []) + [unity_shot(s, size, pal) for s in script["scenes"] if is_3d(s)])
+    try:
+        unity_clips(list((acts or {}).values()) + ([unity_spec("backdrop", size, pal, 10)] if any(s["visual"] != "act" for s in script["scenes"]) else []) + [unity_shot(s, size, pal) for s in script["scenes"] if is_3d(s)])
         return plain
     except (unity.UnityError, gen.GenError, RenderError, OSError) as e:
         if acts:  # không thay phim bằng thẻ chữ
@@ -539,7 +577,7 @@ def render_scene(sc, audio, caps, size, lang, pal, out: Path, in_unity=False):
     if not clip and sc["visual"] in ("blender", "ai_video", "ai_image", "model3d", "asset"):
         sc["visual"] = "title"
     if sc["visual"] == "act":
-        clip = _cache("unity", sc["shot"])
+        clip = act_cache(sc["shot"])
     if in_unity and not clip:
         back = unity_cached({"visual": ""}, size, pal)  # cảnh chữ và biểu đồ nằm trên nền động
     out.with_suffix(".clip").write_text(str(clip or ""), encoding="utf-8")

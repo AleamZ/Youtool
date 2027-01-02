@@ -54,7 +54,7 @@ def version(exe: str) -> str:
 
 
 def stage() -> bool:
-    """Whether characters can act here. Only Unity can film them, so choosing Blender for plain 3D scenes does not switch story films off."""
+    """Whether characters can act here. Comics are always drawn here when it can, being the faster one."""
     return bool(config.get("use_blender") and not config.get("render_node_url") and find())
 
 
