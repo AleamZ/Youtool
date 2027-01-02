@@ -215,6 +215,9 @@ def script(s: dict, pid) -> dict:
     for i, c in enumerate(s["shots"]):
         cast = {a["who"]: {**roles[a["who"]], **{k: a[k] for k in ("start", "end", "look_at")}, "actions": a["actions"][:3]} for a in c["cast"]}  # mỗi người một lần
         says = c.get("speaker", "") if c.get("speaker", "") in cast else ""
+        for a in cast.values():  # người đang nói hay được quay thì không thể đứng ngoài khung suốt cảnh
+            if a["name"] in (says, c["focus"]) and a["start"].startswith("off") and a["end"].startswith("off"):
+                a["end"] = next(x for x in ("center", "left", "right", "back") if x not in [b["end"] for b in cast.values()])
         scenes.append({"narration": c["narration"], "visual": "act", "heading": c["place"][:60], "points": [], "stat": "", "bars": [], "objects": [], "video_prompt": "",
                        "act": {"place": places[c["place"]], "cast": list(cast.values()), "camera": c["camera"], "focus": c["focus"] or says, "speaker": says, "things": [{"model": n, "spot": x["spot"], "size": round(max(.2, min(3.0, x["size"])), 2)} for x in c.get("things") or [] if (n := _num(x["model"])) in stuff][:2], "pause": round(max(0.0, min(3.0, c["pause"])), 1), "n": i}})
     return {"title": s["title"], "description": s["description"], "tags": s["tags"], "thumbnail_text": s["thumbnail_text"], "sources": [], "realistic_ai": False, "scenes": scenes, "story": s}

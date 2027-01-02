@@ -11,7 +11,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOp
 
 from . import acting, activity, config, db, media, unity
 
-LOOK = 1  # tăng số này khi đổi cách vẽ, để khung cũ được vẽ lại
+LOOK = 2  # tăng số này khi đổi cách vẽ, để khung cũ được vẽ lại
 BATCH = 30  # số khung mỗi lần mở Unity: đủ nhiều cho nhanh, đủ ít để thấy dần và dừng được
 SIZE = {"short": (720, 1280), "long": (1280, 720)}
 
@@ -56,7 +56,7 @@ def draw(vid, script, fmt, lang, pid, seed=0):
         activity.say(f"Vẽ khung {at + 1}-{at + len(part)}/{len(acts)}" if len(acts) > 1 else "Vẽ khung")
         scenes = [script["scenes"][i] for _, i in part]
         specs = media.act_shots({"scenes": scenes}, [(seconds(s["narration"]), []) for s in scenes], size, pid, d / "khong", lang)
-        shots = {n: _still(specs[k]) for k, (n, _) in enumerate(part)}
+        shots = {n: _still(specs[k], scenes[k]["act"]) for k, (n, _) in enumerate(part)}
         try:
             media.unity_stills({d / f"{n}.part.jpg": s for n, s in shots.items()})
         finally:  # khung đã chụp được thì giữ lại dù khung sau hỏng
@@ -85,9 +85,32 @@ def _save(im, out: Path):
     tmp.replace(out)
 
 
-def _still(spec: dict) -> dict:
-    """The one frame that tells the scene best: everyone has arrived and is in the middle of a gesture."""
-    f, n = int(spec["frames"] * .62), len(acting.CHANNELS)
+def _heads(row, actors, tall) -> list[tuple | None]:
+    """Where each face is in the picture (left, top, right, bottom from 0 to 1) and how much of it can be seen."""
+    found = []
+    for a in actors:
+        f, h = dict(zip(acting.CHANNELS, a["f"])), a["height"]
+        eyes, mouth = a.get("eyes") or [], a.get("mouth") or []
+        low = min([a["neck"]] + [m - .07 for m in mouth[1:2]])  # cằm có khi thấp hơn chỗ đo được là cổ
+        lean = sum(abs(math.sin(math.radians(f[k]))) for k in ("sr", "roll")) * max(0, a["neck"] - a["waist"])
+        half = max(a["head"], .12, *(abs(e - a["neckX"]) + .05 for e in eyes[::4])) * 1.1 + min(.15, lean * .7)
+        p = (f["x"] - a["neckX"] * h * .7, f["y"], f["z"])
+        far = sum((p[k] - row[k]) * (row[3 + k] - row[k]) for k in range(3))
+        to = lambda b: b and ((b[0] + 1) / 2, (1 - b[3]) / 2, (b[1] + 1) / 2, (1 - b[2]) / 2)
+        found.append((far, to(acting._seen(row, p, half * h, low * h, h, tall)), to(acting._seen(row, p, max(.16, a["head"]) * h, 0, h, tall))))
+    both = lambda a, b: max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1])) / max(1e-9, (a[2] - a[0]) * (a[3] - a[1]))
+    return [box and (box, max(0.0, both(box, (0, 0, 1, 1)) - sum(both(box, body) for near, _, body in found if body and near < far - .05))) for far, box, _ in found]
+
+
+def _still(spec: dict, act: dict) -> dict:
+    """The one frame that tells the scene best: whoever speaks is in view, the others too, in the middle of a gesture."""
+    n, total, tall = len(acting.CHANNELS), spec["frames"], spec["height"] > spec["width"]
+    weigh = [4 if c["name"] == act["speaker"] else 2 if c["name"] == act["focus"] else 1 for c in act["cast"]]
+    def good(u):
+        f = int(total * u)
+        seen = _heads(spec["camera"][f * 7:f * 7 + 7], [{**a, "f": a["f"][f * n:f * n + n]} for a in spec["actors"]], tall)
+        return sum(w * (s[1] if s else 0) for w, s in zip(weigh, seen)) - abs(u - .62) * .5
+    f = int(total * max((.62, *(i / 25 for i in range(2, 24))), key=good))
     return {**spec, "frames": 1, "camera": spec["camera"][f * 7:f * 7 + 7], "actors": [{**a, "f": a["f"][f * n:f * n + n]} for a in spec["actors"]]}
 
 
@@ -119,15 +142,12 @@ def _talk(im, sc, spec, lang) -> Image.Image:
     W, H = im.size
     U, tall = min(W, H) / 720, H > W
     faces, mouth = [], None
-    for who, a in zip(sc["act"]["cast"], spec["actors"]):
-        x, y, z = a["f"][:3]
-        h, p = a["height"], (x - a["neckX"] * a["height"] * .7, y, z)
-        b = acting._seen(spec["camera"], p, max(a["head"], .12) * h, a["neck"] * h, h, tall)
-        if not b or b[1] < -1 or b[0] > 1:
+    for who, head in zip(sc["act"]["cast"], _heads(spec["camera"], spec["actors"], tall)):
+        if not head or not head[1]:
             continue
-        box = ((b[0] + 1) / 2 * W, (1 - b[3]) / 2 * H, (b[1] + 1) / 2 * W, (1 - b[2]) / 2 * H)
+        box = [v * k for v, k in zip(head[0], (W, H, W, H))]
         faces.append(box)
-        if who["name"] == sc["act"]["speaker"]:
+        if who["name"] == sc["act"]["speaker"] and head[1] > .35:  # người nói khuất mặt thì bóng lời không chỉ vào ai
             mouth = ((box[0] + box[2]) / 2, box[1] + (box[3] - box[1]) * .68, (box[2] - box[0]) / 2)
     says, text = sc["act"]["speaker"], sc["narration"].strip()
     fs = int((33 if len(text) < 130 else 28 if len(text) < 220 else 24) * U)
@@ -142,7 +162,7 @@ def _talk(im, sc, spec, lang) -> Image.Image:
         hit = sum(max(0, min(box[2], f[2]) - max(box[0], f[0])) * max(0, min(box[3], f[3]) - max(box[1], f[1])) / max(1, (f[2] - f[0]) * (f[3] - f[1])) for f in faces)
         far = math.hypot((c[0] + w / 2 - mouth[0]) / W, (c[1] + h / 2 - mouth[1]) / H) if mouth else c[0] / W * .1 + c[1] / H * .2
         return hit * 5 + far + (c[0] < 70 * U and box[3] > H - 60 * U)  # góc dưới bên trái là số khung
-    x, y = min(((x, y) for x in (m, (W - w) / 2, W - m - w, W * .25 - w / 2, W * .75 - w / 2) if x >= 0 and x + w <= W or x == m for y in (m, H * .3, H - m - h)), key=bad)
+    x, y = min(((x, y) for x in {m + max(0, W - 2 * m - w) * i / 8 for i in range(9)} for y in {m + max(0, H - 2 * m - h) * i / 6 for i in range(7)}), key=bad)
     d, line, black = ImageDraw.Draw(im), 4 * U, (22, 20, 28)
     if says:
         r = min(h / 2, 34 * U)

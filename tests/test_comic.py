@@ -82,3 +82,16 @@ def test_plain_scenes_and_failure(drawn, monkeypatch):
         paint(clips[:1]); e = unity.UnityError("Unity chưa có giấy phép. x"); e.wait = 605; raise e
     monkeypatch.setattr(unity, "render", half); go()
     v = main.video(vid); assert [bool(p) for p in v["panels"]] == [True, False] and v["drawing"] and not v["see"] and db.one("SELECT run_at FROM jobs WHERE ref=? AND kind='comic'", vid)["run_at"] > time.time() + 500
+
+
+def test_still_shows_whoever_speaks():
+    g = {**acting.plain_rig((.55, 1, .4)), "body": "mermaid"}
+    who = lambda n, a, b, h=1.2: {"name": n, "model": 1, "height": h, "start": a, "end": b, "actions": ["talk"], "look_at": "camera", "voice": "girl"}
+    for cam, tall, cast in (("close", False, [who("A", "off_left", "off_right")]), ("wide", True, [who("A", "off_left", "off_right", .8), who("B", "center", "center", .8)]), ("close", False, [who("A", "off_right", "center"), who("B", "left", "left")])):
+        act = {"n": 1, "camera": cam, "focus": "A", "speaker": "A", "cast": cast, "pause": .3, "place": {"kind": "underwater", "light": "day", "pieces": [], "scatter": []}, "things": []}
+        p = acting.perform(act, {1: g}, 3.5, tall)
+        spec = {"frames": p["frames"], "width": 9 if tall else 16, "height": 16 if tall else 9, "camera": p["camera"], "actors": [{"height": c["height"], "f": f, **{k: g[k] for k in ("waist", "neck", "neckX", "head", "eyes", "mouth")}} for c, f in zip(cast, p["cast"])]}
+        s = comic._still(spec, act); box, seen = comic._heads(s["camera"], s["actors"], tall)[0]; assert seen > .6, cam
+        # lời không đè lên mặt người nói
+        size = (720, 1280) if tall else (1280, 720); im = Image.new("RGB", size, (90, 150, 190)); x = int((box[0] + box[2]) / 2 * size[0]); y = int((box[1] + box[3]) / 2 * size[1])
+        out = comic._talk(im, {"act": act, "narration": "Ôi, đèn lại tắt rồi, mọi người ơi!"}, s, "vi"); assert out.getpixel((min(size[0] - 1, max(0, x)), y)) == (90, 150, 190)
