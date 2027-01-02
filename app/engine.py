@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 from pydantic import ValidationError
 
-from . import activity, acting, ai, comic, config, craft, db, gen, media, studio, unity, version, voice, youtube
+from . import activity, acting, ai, comic, config, craft, db, film as filming, gen, media, studio, unity, version, voice, youtube
 from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
 
 LIVE = "('planned','needs_script','needs_translation','scripted','ready')"  # video còn trên đường tới kênh
@@ -1100,6 +1100,10 @@ def replot(vid, want="") -> str:
     return f"Video #{vid}: cốt truyện mới {soon(desk_of(v))}. Bản cũ giữ tới khi có bản mới"
 
 
+def job_film_model(xid):
+    filming.make(xid)
+
+
 def job_replot(vid):
     v = db.one("SELECT * FROM videos WHERE id=?", vid)
     if not v or not v["replot"] or not v["script"] or v["status"] not in EDITABLE:
@@ -1326,6 +1330,8 @@ def execute(j):
         msg = f"{type(e).__name__}: {e}"
         if wait := getattr(e, "wait", 0):  # mọi tài khoản đều hết hạn mức: đợi, không tính là lỗi
             requeue(j, now() + wait, str(e))
+            if getattr(e, "quiet", False):  # chỉ là chưa xong, không phải chuyện cần báo
+                return
             db.log(f"{e}. Việc '{j['kind']}' sẽ chạy tiếp sau {f'{wait / 3600:.0f} giờ' if wait >= 5400 else f'{wait / 60:.0f} phút'}.", "warn")
         elif j["attempts"] < 3:
             requeue(j, now() + 60 * 5 ** j["attempts"], msg, True)

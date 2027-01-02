@@ -312,6 +312,15 @@ public static class YouToolStage
                     q.mat.mainTexture = t;
                     for (int i = 0; i < q.skin.Length; i++) q.skin[i] = t.GetPixelBilinear(at[i].x, at[i].y);
                 }
+                byte[] bump = r.ReadBytes(r.ReadInt32());  // độ gồ ghề và độ bóng, chỉ bản đẹp mới có
+                if (bump.Length > 0)
+                {
+                    var t = new Texture2D(2, 2, TextureFormat.RGBA32, true, true);
+                    if (!t.LoadImage(bump)) throw new Exception("Relief of " + Path.GetFileName(path) + " cannot be read");
+                    t.anisoLevel = 8;
+                    q.mat.SetTexture("_Bump", t);
+                    q.mat.SetFloat("_Fine", 1);
+                }
                 parts.Add(q);
             }
         }

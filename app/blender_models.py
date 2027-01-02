@@ -7,6 +7,7 @@ import sys
 
 import bpy
 from mathutils import Matrix, Vector
+from mathutils.kdtree import KDTree
 
 job = json.load(open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8"))
 
@@ -89,7 +90,9 @@ def meshes(spec):
             key = (name, layer, bool(me.uv_layers))
             if key not in done:
                 known = spec["mats"].get(name) or (next(iter(spec["mats"].values())) if len(spec["mats"]) == 1 else {})
-                if spec["tex"] and me.uv_layers:
+                if spec.get("film") and m:
+                    done[key] = m  # bản đẹp mang theo cả ảnh bề mặt, giữ nguyên
+                elif spec["tex"] and me.uv_layers:
                     done[key] = paint(tex=spec["tex"])
                 elif known.get("tex") and me.uv_layers:
                     done[key] = paint(tex=known["tex"])
@@ -109,20 +112,20 @@ def studio(sc, *suns):
     w = bpy.data.worlds.new("w")
     sc.world = w
     w.use_nodes = True
-    w.node_tree.nodes["Background"].inputs[0].default_value = (.62, .66, .72, 1)
+    w.node_tree.nodes["Background"].inputs[0].default_value = (.95, .95, .95, 1) if job.get("clean") else (.62, .66, .72, 1)
     for turn, power in zip((-.7, 1.1), suns):
         sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
         sun.data.energy = power
         sun.rotation_euler = (.85, 0, turn)
         sc.collection.objects.link(sun)
     sc.render.engine = "CYCLES"
-    sc.cycles.samples = 12
+    sc.cycles.samples = 64 if job.get("clean") else 12
     sc.cycles.max_bounces = 2
     sc.cycles.use_denoising = False
     sc.render.resolution_x = sc.render.resolution_y = job["size"]
     sc.view_settings.view_transform = "Standard"
     sc.render.image_settings.file_format = "JPEG"
-    sc.render.image_settings.quality = 88
+    sc.render.image_settings.quality = 97 if job.get("clean") else 88
 
 
 def picture(spec):
@@ -211,11 +214,52 @@ def write_masks(me, masks):
         layer.data.foreach_set("uv", flat)
 
 
+def box(obs):
+    """A function that says where a point sits inside all these meshes, from 0 to 1 each way."""
+    pts = [o.matrix_world @ Vector(c) for o in obs for c in o.bound_box]
+    lo, hi = [min(p[i] for p in pts) for i in range(3)], [max(p[i] for p in pts) for i in range(3)]
+    return lambda p: Vector([(p[i] - lo[i]) / max(1e-9, hi[i] - lo[i]) for i in range(3)])
+
+
+def borrowed(spec):
+    """The moving parts of the game's own model, as points in space, for a film version that has no marks of its own."""
+    obs = meshes(spec)
+    for o in obs:
+        o.matrix_world = Matrix.Rotation(-math.radians(spec["turn"]), 4, "Z") @ o.matrix_world
+    at, pts = box(obs), []
+    for o in obs:
+        masks, place = read_masks(o.data), {}
+        for k, l in enumerate(o.data.loops):
+            place[l.vertex_index] = [m[k] for m in masks]
+        pts += [(at(o.matrix_world @ o.data.vertices[i].co), v) for i, v in place.items()]
+    if not any(any(v) for _, v in pts):
+        return None
+    tree = KDTree(len(pts))
+    for i, (p, _) in enumerate(pts):
+        tree.insert(p, i)
+    tree.balance()
+    return tree, [v for _, v in pts]
+
+
+def lend(obs, marks):
+    at, out = box(obs), {}
+    for o in obs:
+        near = []
+        for v in o.data.vertices:  # trung bình vài điểm gần nhất để mép tóc, mép tay không bị răng cưa
+            got = marks[0].find_n(at(o.matrix_world @ v.co), 4)
+            w = [1 / (d + 1e-4) for _, _, d in got]
+            near.append([sum(marks[1][i][k] * a for (_, i, _), a in zip(got, w)) / sum(w) for k in range(3)])
+        out[o.name] = [[near[l.vertex_index][k] for l in o.data.loops] for k in range(3)]
+    return out
+
+
 def convert(spec):
+    marks = borrowed(spec["like"]) if spec.get("like") and spec.get("rig") else None
     obs = meshes(spec)
     for o in obs if spec.get("turn") else []:  # đưa mặt trước của model về phía -Y; turn là góc của phía có mặt trước
         o.matrix_world = Matrix.Rotation(-math.radians(spec["turn"]), 4, "Z") @ o.matrix_world
-    masks = {o.name: read_masks(o.data) for o in obs} if spec.get("rig") else {}
+    bpy.context.view_layer.update()
+    masks = {} if not spec.get("rig") else lend(obs, marks) if marks else {o.name: read_masks(o.data) for o in obs}
     for o in obs:
         me = o.data
         tint = [m for m in me.materials if any(n.type == "VERTEX_COLOR" for n in m.node_tree.nodes)]
@@ -254,9 +298,10 @@ def convert(spec):
         o.select_set(True)
         for m in o.data.materials:
             for n in m.node_tree.nodes:
-                if n.type == "TEX_IMAGE" and max(n.image.size) > 2048:
+                most = 4096 if spec.get("film") and n.type == "TEX_IMAGE" and any(l.to_socket.name == "Base Color" for o2 in n.outputs for l in o2.links) else 2048
+                if n.type == "TEX_IMAGE" and n.image and max(n.image.size) > most:
                     n.image = n.image.copy()
-                    k = 2048 / max(n.image.size)
+                    k = most / max(n.image.size)
                     n.image.scale(max(1, int(n.image.size[0] * k)), max(1, int(n.image.size[1] * k)))
                     n.image.pack()
         if faces > 200000:

@@ -276,7 +276,7 @@ def act_shots(script, clips, size, pid, work: Path, lang="") -> dict:
 def _bin(name, rig=False) -> str:
     """The unpacked numbers of a model, made on first use."""
     glb = db.DATA / "models" / name
-    out = glb.with_suffix(".act.bin" if rig else ".bin")
+    out = glb.with_suffix(".act2.bin" if rig else ".bin")
     if not out.exists():
         tmp = out.with_suffix(".part")
         gen.unpack(glb, tmp, rig)

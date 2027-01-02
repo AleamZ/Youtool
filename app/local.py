@@ -454,7 +454,16 @@ def _blender(job: dict, timeout: int):
         spec.unlink(missing_ok=True)
 
 
+def _film(x) -> str:
+    """The file name of this character's film version, when films use it."""
+    f = db.loads(x.get("film"), {})
+    return f["glb"] if f.get("on") and (db.DATA / "models" / f["glb"]).exists() else ""
+
+
 def _spec(x, f, out) -> dict:
+    if n := _film(x):  # bản đẹp không có dấu tóc, tay, tua: lấy theo bản của game, điểm nào gần nhất thì theo điểm đó
+        game = x | {"film": "", "turn": (db.loads(x["film"], {}).get("game") or {}).get("turn", 0)}
+        return {"file": str(db.DATA / "models" / n), "out": str(out), "tex": "", "mats": {}, "film": True, "like": _spec(game, f, "") | {"turn": game["turn"]}}
     p = real(x)
     return {"file": str(p), "out": str(out), **_look_of(p, Path(f["path"]), f["scanned"])}
 
@@ -484,7 +493,7 @@ def shoot(f, rows):
 
 
 def sides_path(x, i) -> Path:
-    return _shot(x["project_id"], x["id"]).with_name(f"{x['id']}-mat-{int(x['mtime'])}-{x['size']}-{int(i)}.jpg")
+    return _shot(x["project_id"], x["id"]).with_name(f"{x['id']}-mat-{Path(n).stem if (n := _film(x)) else str(int(x['mtime'])) + '-' + str(x['size'])}-{int(i)}.jpg")
 
 
 def sides_size(x) -> list[float] | None:
@@ -526,7 +535,34 @@ def sides(x) -> tuple[list[Image.Image], list[float]]:
             p.unlink(missing_ok=True)
 
 
+def portraits(x) -> list[bytes]:
+    """Four large clean pictures of the game's own model, for sculpting its film version."""
+    f, out = db.one("SELECT * FROM folders WHERE id=?", x["folder_id"]), db.DATA / "tam-blender" / f"chan-dung-{x['id']}.json"
+    if not shutil.which("blender"):
+        raise ValueError("Cần Blender để chụp nhân vật của game")
+    out.parent.mkdir(exist_ok=True)
+    pics, err = [Path(f"{out}.{i}.jpg") for i in range(4)], Path(str(out) + ".err")
+    try:
+        out.unlink(missing_ok=True)
+        _blender({"do": "sides", "size": 1536, "clean": True, "models": [_spec(x | {"film": ""}, f, out)]}, 900)
+        if not out.exists():
+            raise ValueError(f"Không mở được mô hình {_stem(x['rel'])}: {err.read_text(encoding='utf-8')[:150] if err.exists() else ''}")
+        return [_png(p) for p in pics]
+    finally:
+        for p in [*pics, out, err]:
+            p.unlink(missing_ok=True)
+
+
+def _png(p: Path) -> bytes:
+    b = io.BytesIO()
+    with Image.open(p) as im:
+        im.convert("RGB").save(b, "PNG")
+    return b.getvalue()
+
+
 def _glb_path(x, rig) -> Path:
+    if n := _film(x):
+        return db.DATA / "models" / f"dien-{x['id']}-{Path(n).stem}-{x['turn']}{'-r' if rig else ''}.glb"
     return db.DATA / "models" / f"game-{x['id']}-{int(x['mtime'])}-{x['size']}-{x['turn']}{'-r' if rig else ''}.glb"
 
 

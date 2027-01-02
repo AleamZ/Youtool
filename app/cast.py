@@ -10,7 +10,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, Field
 
-from . import acting, ai, config, db, gen, local, media, project, unity, voice
+from . import acting, ai, config, db, film, gen, local, media, project, unity, voice
 
 KEEP = 6  # số cảnh quay thử giữ lại cho mỗi dự án
 LOCK = threading.Lock()
@@ -85,11 +85,11 @@ def public(pid) -> dict:
     voices, items = db.loads(p["settings"], {}).get("giong", {}), []
     for x in db.q("SELECT * FROM files WHERE project_id=? AND kind='model' AND state='done' AND role IN('character','creature') ORDER BY role='creature',edited DESC,use DESC,rank=0,rank,rel LIMIT 200", pid):
         rig, size = db.loads(x["rig"], {}), local.sides_size(x)
-        items.append({"id": x["id"], "name": x["name"] or local._stem(x["rel"]), "what": x["what"], "role": x["role"], "v": int(x["mtime"]) + x["turn"], "shot": local._shot(pid, x["id"]).exists(),
-                      "rig": rig if "mouth" in rig else None, "size": size, "voices": {k: v[str(x["id"])] for k, v in voices.items() if str(x["id"]) in v}})
+        items.append({"id": x["id"], "name": x["name"] or local._stem(x["rel"]), "what": x["what"], "role": x["role"], "v": f"{int(x['mtime']) + x['turn']}{local._film(x)[:6]}", "shot": local._shot(pid, x["id"]).exists(),
+                      "rig": rig if "mouth" in rig else None, "size": size, "film": {k: film.of(x).get(k) for k in ("glb", "on", "asked", "error")}, "voices": {k: v[str(x["id"])] for k, v in voices.items() if str(x["id"]) in v}})
     takes = [{"at": int(f.stem), **db.loads(f.read_text(encoding="utf-8"), {})} for f in sorted(_takes(pid).glob("*.json"), reverse=True) if f.with_suffix(".mp4").exists()]
     return {"items": items, "langs": _langs(pid), "sets": len(acting.sets(pid)), "takes": takes, "voice": bool(config.get("elevenlabs_key")), "blender": bool(shutil.which("blender")), "unity": unity.stage(),
-            "busy": {**state} if state["pid"] == pid else {"do": "khac" if state["do"] else "", "error": ""}}
+            "film": film.public(pid), "busy": {**state} if state["pid"] == pid else {"do": "khac" if state["do"] else "", "error": ""}}
 
 
 def _start(do, pid, xid, fn):

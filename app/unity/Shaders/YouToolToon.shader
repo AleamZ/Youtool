@@ -15,6 +15,8 @@ Shader "YouTool/Toon"
         _Mouth ("Mouth x y half width", Vector) = (0,0,0,0)
         _Talk ("Talking, open, shape, smile", Vector) = (0,0,0,0)
         _Face ("Face middle and size", Vector) = (0,0,0,0)
+        _Bump ("Relief, roughness in alpha", 2D) = "bump" {}
+        _Fine ("Has relief", Float) = 0
         _Front ("Where the face looks", Vector) = (0,0,1,0)
     }
     SubShader
@@ -33,10 +35,10 @@ Shader "YouTool/Toon"
             #include "UnityCG.cginc"
             #include "AutoLight.cginc"
             #include "YouToolSea.cginc"
-            sampler2D _MainTex;
+            sampler2D _MainTex, _Bump;
             fixed4 _Color, _Shade, _Rim, _Skin, _LightColor0;
             float4 _EyeA, _EyeB, _Face, _Front, _Mouth, _Talk;
-            float _EyeZ, _Lid;
+            float _EyeZ, _Lid, _Fine;
             struct appdata { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; float3 rest : TEXCOORD1; };
             struct v2f { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float3 n : TEXCOORD1; float3 w : TEXCOORD2; float3 rest : TEXCOORD3; SHADOW_COORDS(4) UNITY_FOG_COORDS(5) };
 
@@ -95,10 +97,24 @@ Shader "YouTool/Toon"
                 return float4(o, cover);
             }
 
+            // hướng bề mặt theo ảnh, không cần tiếp tuyến vì lưới biến dạng từng khung
+            float3 Relief (float3 n, float3 w, float2 uv, float3 m)
+            {
+                float3 p1 = ddx(w), p2 = ddy(w);
+                float2 u1 = ddx(uv), u2 = ddy(uv);
+                float3 a = cross(p2, n), b = cross(n, p1);
+                float s = dot(p1, a) < 0 ? -1 : 1;
+                float3 t = (a * u1.x + b * u2.x) * s, q = (a * u1.y + b * u2.y) * s;
+                float k = max(dot(t, t), dot(q, q));
+                return k < 1e-20 ? n : normalize((t * m.x + q * m.y) / sqrt(k) + n * max(m.z, .2));
+            }
+
             fixed4 frag (v2f i, fixed face : VFACE) : SV_Target
             {
                 float3 n = normalize(i.n) * (face > 0 ? 1 : -1), view = normalize(_WorldSpaceCameraPos - i.w);
                 float3 c = tex2D(_MainTex, i.uv).rgb * _Color.rgb;
+                float4 fine = tex2D(_Bump, i.uv);
+                if (_Fine > .5) n = Relief(n, i.w, i.uv, fine.xyz * 2 - 1);
                 c = Lid(Lid(c, _EyeA, i.rest), _EyeB, i.rest);
                 float4 said = Speak(c, i.rest);
                 c = said.rgb;
@@ -119,6 +135,11 @@ Shader "YouTool/Toon"
                 float3 around = lerp(unity_AmbientGround.rgb, unity_AmbientSky.rgb, n.y * .5 + .5);
                 float3 col = c * lerp(_Shade.rgb * (.45 + around * .7), _LightColor0.rgb * 1.06, lit);
                 col += c * Caustic(i.w) * saturate(n.y * .7 + .3) * lit;
+                if (_Fine > .5)  // ánh ướt nhẹ trên mắt, vảy, vỏ; da mặt thì gần như không
+                {
+                    float gloss = 1 - fine.a, nh = saturate(dot(n, normalize(view + normalize(_WorldSpaceLightPos0.xyz))));
+                    col += _LightColor0.rgb * pow(nh, lerp(8, 90, gloss)) * lerp(.03, .5, gloss * gloss) * lit * (1 - face01 * .8);
+                }
                 col += _Rim.rgb * _Rim.a * (1 - face01) * pow(1 - saturate(dot(n, view)), 3.2) * (.35 + .65 * saturate(n.y * .5 + .6));
                 UNITY_APPLY_FOG(i.fogCoord, col);
                 return fixed4(col, 1);

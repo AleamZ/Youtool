@@ -45,6 +45,10 @@ Trước khi viết từng cảnh, AI nghĩ 8 ý tưởng và chấm chúng, ch�
 
 Không thích truyện thì mở video và bấm **Viết truyện khác**, hoặc nhắn trong chat. Bản cũ giữ tới khi có bản mới.
 
+## Nhân vật bản đẹp cho phim
+
+Mô hình trong game đã được giảm cho nhẹ nên lên phim không nét. Ở **Dự án > Nhân vật**, nút **Làm bản đẹp** nhờ Meshy làm một bản chi tiết riêng cho phim, dựa trên bốn hình chụp mô hình của game. File của game chỉ được đọc. Mỗi nhân vật tốn khoảng 35 credit Meshy và chỉ được đặt khi bạn bấm. Lúc nào cũng đổi lại bản của game được.
+
 ## Xem truyện tranh trước khi dựng
 
 Viết xong kịch bản, YouTool vẽ cả video thành truyện tranh: mỗi cảnh một khung, đúng thứ tự, có lời thoại. Cảnh có nhân vật 3D được chụp bằng Unity, mỗi cảnh một hình; cảnh khác cho thấy thẻ chữ, tư liệu hoặc mô tả hình sẽ tạo. Lúc này chưa đọc lời bằng ElevenLabs và chưa dựng phim.

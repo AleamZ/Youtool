@@ -51,7 +51,7 @@ def test_character_page(sea, monkeypatch):
             f = c.post(u + "/cast/1/say", json={"lang": "vi", "id": "A", "pitch": 1.2, "text": "Chào"}, headers=H).json()["file"]; assert said == [{"id": "A", "pitch": 1.2}] and c.get(f"{u}/sample/{f}").status_code == 200
             # quay thử, khi YouTool đang tạm dừng
             config.put("paused", True); monkeypatch.setattr(cast, "KEEP", 1); monkeypatch.setattr(local, "glbs", lambda *a: None)
-            g = db.DATA / "models" / "x.glb"; g.parent.mkdir(exist_ok=True); g.write_bytes(b"x"); g.with_suffix(".act.bin").write_bytes(b"x"); g.with_suffix(".bin").write_bytes(b"x"); monkeypatch.setattr(local, "glb", lambda *a: g)
+            g = db.DATA / "models" / "x.glb"; g.parent.mkdir(exist_ok=True); g.write_bytes(b"x"); g.with_suffix(".act2.bin").write_bytes(b"x"); g.with_suffix(".bin").write_bytes(b"x"); monkeypatch.setattr(local, "glb", lambda *a: g)
             t = {"cast": [{"model": 1, "start": "left", "end": "left"}, {"model": 2, "start": "right", "end": "right", "action": "wave"}], "speaker": 0, "text": "Chào bạn", "scenery": True, "tall": True}
             for _ in range(2): assert c.post(u + "/take", json=t, headers=H).status_code == 200; assert not done()["error"], cast.state
             got = c.get(u + "/cast").json(); assert len(got["takes"]) == 1 and got["takes"][0]["take"]["text"] == "Chào bạn" and said[-1] == {"id": "MINE", "pitch": 1.1}

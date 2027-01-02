@@ -16,6 +16,7 @@ from . import accounts, ai, config, db
 MESHY = os.environ.get("YOUTOOL_MESHY_API", "https://api.meshy.ai")
 HYPER = os.environ.get("YOUTOOL_HYPER3D_API", "https://api.hyper3d.com")
 BIG = 200 * 1024 * 1024
+FILM_FACES = 120000  # nhân vật đóng phim; chi tiết nhỏ hơn nữa nằm trong ảnh bề mặt
 FACES = 50000  # đủ nét cho video, không làm đầy bộ nhớ card đồ họa
 
 
@@ -232,6 +233,12 @@ def model(prompt: str) -> Path:
         time.sleep(float(os.environ.get("YOUTOOL_POLL", "8")))
     if not url:
         raise GenError("Mô hình 3D chưa xong sau 24 phút, lần sau sẽ lấy tiếp")
+    _fetch(url, out)
+    ticket.unlink()
+    return out
+
+
+def _fetch(url, out):
     tmp, n = out.with_suffix(".part"), 0
     with httpx.stream("GET", url, timeout=300, follow_redirects=True) as r, open(tmp, "wb") as f:
         r.raise_for_status()
@@ -242,8 +249,47 @@ def model(prompt: str) -> Path:
             f.write(b)
     parts(tmp.read_bytes())  # file hỏng thì báo ngay, không để tới lúc dựng
     tmp.replace(out)
-    ticket.unlink()
-    return out
+
+
+def _film_file(tag) -> Path:
+    return _file("models", ".glb", "phim", tag)
+
+
+def ordered(tag) -> bool:
+    out = _film_file(tag)
+    return out.exists() or out.with_suffix(".json").exists()
+
+
+def film(tag: str, pics: list[bytes] = ()) -> Path | None:
+    """A detailed character from straight-on pictures, front first. None while Meshy is still working on it."""
+    out = _film_file(tag)
+    ticket = out.with_suffix(".json")
+    if out.exists():
+        return out
+    if not ticket.exists():
+        model = config.get("meshy_model")
+        body = {"image_urls": ["data:image/png;base64," + base64.b64encode(p).decode() for p in pics], "ai_model": model if model in ("latest", "meshy-7.5", "meshy-7.1") else "latest",
+                "geometry_resolution": "2k", "should_remesh": True, "topology": "triangle", "target_polycount": FILM_FACES,
+                "should_texture": True, "texture_model": "meshy-7", "enable_pbr": True, "texture_resolution": "4k", "target_formats": ["glb"]}
+
+        def order():
+            d = _call("POST", f"{MESHY}/openapi/v2/multi-image-to-3d", config.get("meshy_key"), "Meshy", json=body)
+            ticket.write_text(json.dumps({"id": d.get("id") or d["result"], "acc": accounts.current()}), encoding="utf-8")
+            ai.record("model3d", 1, 0, "meshy (bản đẹp)")
+        accounts.run("meshy_key", order)
+        return None
+    t = json.loads(ticket.read_text(encoding="utf-8"))
+    with accounts.using(accounts.of(t.get("acc"))):
+        key = config.get("meshy_key")
+    try:
+        url = _meshy_poll(key, t)
+    except Lost:
+        ticket.unlink()
+        raise
+    if url:
+        _fetch(url, out)
+        ticket.unlink()
+    return out if url else None
 
 
 def check(what: str) -> str:
@@ -311,15 +357,20 @@ def parts(glb: bytes) -> list[dict]:
                 p, nr = read(at["POSITION"]), read(at["NORMAL"]) if "NORMAL" in at else []
                 pos = [m[r] * p[k] + m[4 + r] * p[k + 1] + m[8 + r] * p[k + 2] + m[12 + r] for k in range(0, len(p), 3) for r in range(3)]
                 nor = [m[r] * nr[k] + m[4 + r] * nr[k + 1] + m[8 + r] * nr[k + 2] for k in range(0, len(nr), 3) for r in range(3)]
-                mat = g["materials"][pr["material"]].get("pbrMetallicRoughness", {}) if "material" in pr else {}
-                tex = b""
-                if "baseColorTexture" in mat:
-                    src = g["textures"][mat["baseColorTexture"]["index"]]
+                whole = g["materials"][pr["material"]] if "material" in pr else {}
+                mat = whole.get("pbrMetallicRoughness", {})
+
+                def picture(t):
+                    if not t:
+                        return b""
+                    src = g["textures"][t["index"]]
                     im = g["images"][src.get("source", src.get("extensions", {}).get("EXT_texture_webp", {}).get("source", 0))]
                     v = g["bufferViews"][im["bufferView"]]
-                    tex = blob[v.get("byteOffset", 0):v.get("byteOffset", 0) + v["byteLength"]]
+                    return blob[v.get("byteOffset", 0):v.get("byteOffset", 0) + v["byteLength"]]
+                tex = picture(mat.get("baseColorTexture"))
                 out.append({"pos": pos, "nor": nor, "uv": list(read(at["TEXCOORD_0"])) if "TEXCOORD_0" in at else [], "masks": [list(read(at[f"TEXCOORD_{i}"]))[::2] if f"TEXCOORD_{i}" in at else [] for i in (1, 2, 3)],
-                            "tri": list(read(pr["indices"])) if "indices" in pr else list(range(len(pos) // 3)), "color": mat.get("baseColorFactor", [1, 1, 1, 1]), "tex": tex})
+                            "tri": list(read(pr["indices"])) if "indices" in pr else list(range(len(pos) // 3)), "color": mat.get("baseColorFactor", [1, 1, 1, 1]), "tex": tex,
+                            "bump": picture(whole.get("normalTexture")), "rough": picture(mat.get("metallicRoughnessTexture"))})
             for c in node.get("children", []):
                 walk(c, m)
         for r in g["scenes"][g.get("scene", 0)]["nodes"]:
@@ -329,6 +380,18 @@ def parts(glb: bytes) -> list[dict]:
     if not any(p["tri"] for p in out):
         raise GenError("File mô hình 3D không có hình")
     return out
+
+
+def _bump(normal: bytes, rough: bytes) -> bytes:
+    """Fine relief and shininess in one picture: RGB is the surface's direction, alpha is its roughness."""
+    if not normal:
+        return b""
+    im = Image.open(io.BytesIO(normal)).convert("RGB")
+    dull = Image.open(io.BytesIO(rough)).convert("RGB").getchannel("G").resize(im.size) if rough else Image.new("L", im.size, 200)
+    im.putalpha(dull)
+    b = io.BytesIO()
+    im.save(b, "PNG", compress_level=1)
+    return b.getvalue()
 
 
 def unpack(glb: Path, dest: Path, rig=False) -> None:
@@ -355,4 +418,7 @@ def unpack(glb: Path, dest: Path, rig=False) -> None:
             for a in p["masks"] if rig else []:  # tua, tóc, tay: chỉ nhân vật diễn mới có
                 f.write(struct.pack(f"<i{len(a)}f", len(a), *a))
             f.write(struct.pack("<4fi", *p["color"][:4], len(tex)) + tex)
+            if rig:
+                bump = _bump(p["bump"], p["rough"])
+                f.write(struct.pack("<i", len(bump)) + bump)
             assert n
