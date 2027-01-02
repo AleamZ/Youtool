@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import accounts, activity, ai, attach, cast, chat, comic, config, crew, db, engine, film, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube, version
+from . import accounts, activity, ai, attach, cast, chat, comic, config, crew, db, engine, film, gen, hyper, local, mcp_server, media, phases, project, studio, tools, voice, youtube, version
 from . import models as offers
 
 STATIC = Path(__file__).with_name("static")
@@ -130,7 +130,7 @@ def state(channel: int = 0):
             "stats": db.q(f"SELECT day,SUM(views) views,SUM(subscribers) subscribers,SUM(watch_hours) watch_hours,{engine.CTR} ctr FROM stats WHERE scope='channel' AND ref IN({engine.GROUP}) GROUP BY day ORDER BY day", k, k),
             "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),
             "events": db.q("SELECT ts,level,text FROM events ORDER BY id DESC LIMIT 80"), "reports": db.q("SELECT day,body FROM reports WHERE channel_id=? ORDER BY day DESC LIMIT 30", k or 0),
-            "version": version.state, "plan": ai.on_plan(), "paid": ai.paid(), "usage": {p: ai.used(p) for p in ("ai", "voice", "clip", "image", "model3d")}, "settings": {**config.public(), **{x: engine.cfg(ch, x) for x in config.CHANNEL_KEYS}}, "langs": config.LANGS, "redirect_uri": youtube.redirect_uri(),
+            "version": version.state, "hyper3d": bool(accounts.rows(hyper.SERVICE)), "plan": ai.on_plan(), "paid": ai.paid(), "usage": {p: ai.used(p) for p in ("ai", "voice", "clip", "image", "model3d")}, "settings": {**config.public(), **{x: engine.cfg(ch, x) for x in config.CHANNEL_KEYS}}, "langs": config.LANGS, "redirect_uri": youtube.redirect_uri(),
             "timezone": config.get("timezone")}
 
 
@@ -744,6 +744,37 @@ def check_3d(what: str):
     if what not in gen.SERVICES:
         raise HTTPException(404)
     return {"text": gen.check(what)}
+
+
+# ---- Hyper3D qua MCP -----------------------------------------------------------
+@web.post("/api/hyper3d/login", dependencies=OWNER)
+def hyper_login(req: Request):
+    return {"url": hyper.login_url(req.headers.get("host", ""))}
+
+
+@web.get("/api/hyper3d", dependencies=OWNER)
+def hyper_tools():
+    return {"tools": hyper.known()}
+
+
+@web.get(hyper.BACK)
+def hyper_callback(req: Request, code: str = "", state: str = "", error: str = "", iss: str = ""):
+    if not signed_in(req):
+        return RedirectResponse("/")
+    try:
+        if error or not code:
+            raise ValueError("Bạn chưa đồng ý cho YouTool dùng Hyper3D" if error == "access_denied" else "Hyper3D báo: " + (error or "thiếu mã")[:100])
+        a = hyper.finish(code, state, iss)
+    except (ValueError, KeyError, httpx.HTTPError) as e:
+        db.log(f"Chưa đăng nhập được Hyper3D: {e}", "error")
+        return RedirectResponse("/?hyper3d=loi#caidat-hinh-hyper3d")
+    try:
+        said = hyper.check(a)
+    except (ValueError, httpx.HTTPError) as e:  # đăng nhập xong nhưng chưa hỏi được công cụ, nút Kiểm tra sẽ hỏi lại
+        db.log(f"Đã đăng nhập Hyper3D. {e}", "warn")
+        return RedirectResponse("/?hyper3d=dangnhap#caidat-hinh-hyper3d")
+    db.log(f"Đã đăng nhập Hyper3D qua MCP. {said}")
+    return RedirectResponse("/?hyper3d=ok#caidat-hinh-hyper3d")
 
 
 @web.get("/api/unity/test", dependencies=OWNER)

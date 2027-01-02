@@ -214,6 +214,8 @@ Tất cả nằm trong **Cài đặt > Dựng video**, mỗi công cụ một ô
 
 **Ảnh AI:** nhập địa chỉ API, model và key của dịch vụ có API kiểu OpenAI (`POST {địa chỉ}/images/generations`), kết quả nhận được ở dạng `text/event-stream` hoặc JSON. Bấm **Lưu và tạo thử 1 ảnh** để xem kết quả ngay. Ảnh được phóng chậm thành cảnh nền.
 
+**Hyper3D qua MCP:** trong ô Hyper3D, bấm **Đăng nhập Hyper3D**. Trang của Hyper3D mở ra để bạn đăng nhập, chọn workspace trả phí và đồng ý, rồi tự quay lại YouTool. Không cần API key, không cần khởi động lại. Phải mở YouTool bằng `localhost` trên máy đang chạy nó, hoặc qua HTTPS với `YOUTOOL_PUBLIC_URL`. Hiện YouTool mới đăng nhập và đọc danh sách công cụ, chưa tạo mô hình qua đường này.
+
 **Mô hình 3D AI:** chọn Meshy hoặc Hyper3D (Rodin), nhập key và model. AI mô tả một vật thể, dịch vụ tạo mô hình, Unity hoặc Blender dựng thành cảnh xoay. Lỗi hoặc hết hạn mức ngày thì cảnh đó thành cảnh chữ. Mô hình đã trả tiền được giữ trong `data/models` và không đặt lại khi khởi động lại.
 
 **Unity:** nếu máy chạy YouTool có Unity Editor từ 2021.3, YouTool ưu tiên dùng nó cho cảnh 3D và nền động của cảnh chữ. YouTool tạo project riêng trong `data/unity`, không đụng vào project của bạn. Kịch bản chỉ đưa số liệu về hình khối, màu và chuyển động, không đưa mã vào Unity. Cần đăng nhập Unity Hub để có giấy phép. Vào **Cài đặt › Dựng hình** bấm **Dựng thử** để kiểm tra, và chọn Unity hay Blender ở cùng trang. Unity lỗi thì YouTool dùng Blender, không có Blender thì dùng cảnh chữ.

@@ -16,7 +16,7 @@ from . import config, db
 
 PLANS = {"claude_plan": "claude", "codex_plan": "codex"}
 NAMES = {"claude_plan": "Gói Claude", "codex_plan": "Gói ChatGPT", "anthropic_key": "Claude API", "codex_key": "OpenAI API cho Codex", "openai_key": "API kiểu OpenAI", "elevenlabs_key": "ElevenLabs",
-         "image_key": "Ảnh AI", "meshy_key": "Meshy", "hyper3d_key": "Hyper3D", "fal_key": "fal.ai"}
+         "image_key": "Ảnh AI", "meshy_key": "Meshy", "hyper3d_key": "Hyper3D", "hyper3d_mcp": "Hyper3D qua MCP", "fal_key": "fal.ai"}
 REST = 6 * 3600  # hết tiền mà dịch vụ không nói khi nào có lại thì sau từng này thử lại
 EMPTY = re.compile(r"trả lỗi 402|insufficient[_ -]?(quota|credit|fund|balance)|not enough credit|quota_exceeded|exceeded your (current|monthly) (quota|spend)|credit balance is too low|exhausted balance|"
                    r"specified api usage limits|billing_hard_limit|billing_not_active|quota exceeded\. check your plan", re.I)
@@ -172,13 +172,15 @@ def public() -> dict:
 
 def _tail(a) -> str:
     """The last four characters, enough for the owner to tell their keys apart."""
-    k = config.decrypt(a["secret"]) if a["secret"] else ""
+    k = config.decrypt(a["secret"]) if a["secret"] and a["service"] != "hyper3d_mcp" else ""
     return k[-4:] if len(k) >= 16 else ""
 
 
 def add(service: str, name: str, key: str = "") -> int:
     if service not in NAMES:
         raise ValueError("Không có dịch vụ này")
+    if service == "hyper3d_mcp":
+        raise ValueError("Hyper3D qua MCP không dùng key, hãy bấm Đăng nhập Hyper3D")
     key, rs = key.strip(), rows(service)
     if service in PLANS:
         if not rs:
@@ -208,6 +210,9 @@ def remove(xid):
         raise ValueError("Hãy xoá các tài khoản khác trước. Tài khoản này là đăng nhập sẵn của máy.")
     if a["service"] in PLANS and (h := home(a)):
         shutil.rmtree(h, ignore_errors=True)
+    if a["service"] == "hyper3d_mcp":
+        from . import hyper
+        hyper.forget(a)
     db.run("DELETE FROM accounts WHERE id=?", xid)
 
 
@@ -227,7 +232,7 @@ def _models(url, head, name):
 
 def check(xid) -> str:
     """Prove one account works, for free where the service allows it."""
-    from . import gen, voice
+    from . import gen, hyper, voice
     a = _must(xid)
     s, said = a["service"], "Key dùng được"
     if s in PLANS:
@@ -235,6 +240,10 @@ def check(xid) -> str:
     if s in ("fal_key", "image_key"):
         db.update("accounts", xid, state="ok", until=None, error="")
         return "Dịch vụ này không có cách kiểm tra miễn phí. YouTool sẽ thử lại tài khoản này ở lần dùng tới."
+    if s == "hyper3d_mcp":
+        said = hyper.check(a)
+        db.update("accounts", xid, state="ok", until=None, error="")
+        return said
     extra = {}
     try:
         with using(a):

@@ -141,7 +141,7 @@ def test_a_slow_start_is_tried_again_at_once(fake, monkeypatch):
     (fake / "fail").write_text('[Package Manager] Could not connect to IPC stream "Upm-1" after 30.5 seconds.')
     clip = {"folder": str(fake / "c"), "frames": 2, "width": 8, "height": 8, "kind": "shot"}
     (fake / "runs").write_text("x")
-    monkeypatch.setattr(unity.time, "sleep", lambda s: (fake / "fail").unlink())
+    monkeypatch.setattr(unity.time, "sleep", lambda s: (fake / "fail").unlink(missing_ok=True))
     unity.render([clip]); assert (fake / "runs").read_text() == "xxx" and not unity.last["error"]
     (fake / "fail").write_text("Could not connect to IPC stream"); monkeypatch.setattr(unity.time, "sleep", lambda s: None)
     with pytest.raises(unity.UnityError, match="máy đang bận") as e: unity.render([clip])
