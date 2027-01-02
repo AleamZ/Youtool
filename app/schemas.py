@@ -144,5 +144,38 @@ class Review(M):
     issues: list[str]
 
 
+class Verdict(M):
+    ok: bool
+    reason: str = Field(description="Một câu cho CEO: vì sao duyệt, trả lại hoặc trình lên")
+    fix: str = Field(description="Trả lại thì phải sửa gì, cụ thể; '' nếu duyệt")
+    ceo: bool = Field(description="True nếu việc này phải để CEO quyết")
+    drop: list[int] = Field(description="Chỉ khi duyệt danh sách: số của mục nên bỏ, các mục còn lại được dùng; nếu không thì []")
+
+
+class Cut(M):
+    scene: int = Field(description="Số cảnh")
+    heading: str = Field(description="Chữ mới trên hình, '' để giữ nguyên")
+    visual: Literal["", "title", "points", "stat", "quote"] = Field(description="Đổi kiểu thẻ chữ, '' để giữ nguyên")
+    points: list[str] = Field(description="2-4 ý nếu visual là points, nếu không thì []")
+    stat: str = Field(description="Con số có trong lời đọc nếu visual là stat, nếu không thì ''")
+
+
+class Cuts(M):
+    cuts: list[Cut] = Field(description="Chỉ những cảnh cần đổi")
+
+
+class Package(M):
+    title: str = Field(description="Tối đa 100 ký tự")
+    thumbnail_text: str = Field(description=COVER)
+    description: str
+    tags: list[str]
+
+
+class SkillDraft(M):
+    name: str = Field(description="Tên ngắn, dưới 60 ký tự")
+    about: str = Field(description="Một câu: skill giúp việc gì")
+    text: str = Field(description="Nội dung Markdown")
+
+
 class ReportText(M):
     body: str = Field(description="Báo cáo Markdown ngắn gọn")

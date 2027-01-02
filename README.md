@@ -39,6 +39,16 @@ Mở http://localhost:8080 và làm theo trang **Bắt đầu**. Cách này đ�
 
 Sáu bước, mỗi bước tự đánh dấu khi xong: chuẩn bị máy, bộ não AI, giọng đọc, kênh YouTube, mục tiêu, cách đăng. Trên Windows, ffmpeg, Chrome và Blender cài được bằng một nút (qua winget), và đăng nhập gói Claude hoặc ChatGPT cũng mở từ trang này. Bước cuối chọn **Tôi xem và duyệt** hoặc **AI tự đăng hết**.
 
+## Đội ngũ: Lead, các vai và skill
+
+Mỗi lần YouTool gọi AI là một vai làm đúng việc của mình: Lead, Chiến lược, Nghiên cứu, Biên kịch, Kiểm duyệt, Họa sĩ, Editor, SEO, Bản địa hóa, Phân tích số liệu. Trang **Đội ngũ** cho thấy ai đang làm gì và đã dùng bao nhiêu token hôm nay. Bấm vào một người để sửa mô tả công việc, chọn model riêng và viết skill.
+
+**Skill** là hướng dẫn bằng chữ mà vai đó đọc trước khi làm việc. Bạn tự viết, thêm từ file `.md` (đọc được `name` và `description` của `SKILL.md`), nhờ Lead viết nháp, hoặc nhắn trong chat. Mỗi skill tối đa 8.000 ký tự, các skill đang bật của một vai tối đa 16.000, vì AI đọc lại chúng mỗi lần làm việc. Skill không thay được các nguyên tắc an toàn của YouTool.
+
+**Ai duyệt việc gì** chỉnh được trên trang Đội ngũ. Ban đầu bạn (CEO) duyệt chiến lược và truyện tranh trước khi dựng; Lead duyệt kế hoạch, ý tưởng, kịch bản và video trước khi đăng. Ai đang bật chế độ chờ duyệt từ bản cũ thì vẫn tự duyệt video. Lead trình bạn khi thấy rủi ro pháp lý, ảnh hưởng thương hiệu hoặc trái ý bạn. Trả lại kèm lý do thì bản sau làm theo lý do đó.
+
+Lead chỉ xem bản tóm tắt nên tốn ít token. Editor và SEO cho nghỉ được nếu muốn tiết kiệm. Chế độ MCP không có Lead, vì AI nằm ngoài YouTool.
+
 ## Cốt truyện của phim nhân vật 3D
 
 Trước khi viết từng cảnh, AI nghĩ 8 ý tưởng và chấm chúng, chọn một, rồi dựng cốt truyện: ai muốn gì, bị gì chặn, từng bước ngoặt, chi tiết cài trước và lựa chọn ở cao trào. Viết xong có một lượt đọc thử khắt khe; dưới 80 điểm thì viết lại một lần. Cách viết lấy từ bộ hướng dẫn [story-skills](https://github.com/danjdewhurst/story-skills) của Daniel Dewhurst (giấy phép MIT), có sẵn trong `app/story_skills`, dùng được với mọi AI bạn chọn.
@@ -55,7 +65,7 @@ Viết xong kịch bản, YouTool vẽ cả video thành truyện tranh: mỗi c
 
 Mở video để xem truyện. Bấm vào khung để phóng to và sửa lời, hoặc bấm **Nhờ AI sửa truyện**; chỉ khung đã đổi được vẽ lại. Bấm **Dựng video** thì YouTool mới dựng. Video đã dựng rồi cũng vẽ được truyện và dựng lại từ đó.
 
-Không muốn bước này thì vào Cài đặt > Đăng video và báo cáo, chọn **Dựng luôn**.
+Không muốn bước này thì vào Cài đặt > Đăng video và báo cáo, chọn **Không cần** ở dòng *Truyện tranh, trước khi dựng*.
 
 ## Xem và sửa video trước khi đăng
 
@@ -63,7 +73,8 @@ Không muốn bước này thì vào Cài đặt > Đăng video và báo cáo, c
 
 ## Các trang
 
-- **Tổng quan**: việc cần bạn, video kế tiếp, chọn **Chờ tôi duyệt** hay **AI tự đăng**, số liệu và mục tiêu.
+- **Tổng quan**: việc cần bạn, video kế tiếp, chọn ai duyệt video trước khi đăng, số liệu và mục tiêu.
+- **Đội ngũ**: các vai AI, skill, việc chờ bạn duyệt, ai duyệt việc gì.
 - **Video**: video cần xem, sắp đăng và đã đăng. Yêu cầu thêm một video ở đây.
 - **Lịch đăng**: lịch tháng của video đã đăng và sắp đăng. Bấm vào video để xem hoặc đổi giờ.
 - **Dự án**: mỗi sản phẩm một dự án, và nội dung chung của kênh. Mục tiêu, lịch đăng và chiến lược nằm trong từng dự án.
@@ -227,7 +238,7 @@ Tất cả nằm trong **Cài đặt > Dựng video**, mỗi công cụ một ô
 - Hết hạn mức ngày thì việc tự dời sang hôm sau.
 - Mất kết nối khi đang tải lên thì tải tiếp phần còn lại, không đăng hai lần.
 - Sau khi nghỉ lâu, video được giãn ra chứ không đăng dồn.
-- Bật **Chờ tôi duyệt trước khi đăng** nếu muốn xem từng video.
+- Chọn **Tôi duyệt** ở dòng *Video, trước khi đăng* nếu muốn xem từng video.
 
 YouTube tắt kiếm tiền với nội dung sản xuất hàng loạt theo khuôn mẫu (https://support.google.com/youtube/answer/1311392). Phần mềm giảm rủi ro này nhưng không loại bỏ được. Hãy giữ nhịp đăng vừa phải và xem lại những video đầu tiên.
 

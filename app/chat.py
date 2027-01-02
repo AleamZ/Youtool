@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from . import ai, attach, config, db, engine, local, mcp_server, phases, project, recall, stage, unity
+from . import ai, attach, config, crew, db, engine, local, mcp_server, phases, project, recall, stage, unity
 from .schemas import M
 
 ROUNDS = 6
@@ -43,18 +43,20 @@ HELP = {
     "attach_save": "lưu tệp chủ kênh gửi vào dự án (ảnh, clip vào Tư liệu để dùng trong video; tài liệu vào Kiến thức): id = số tệp, value = số dự án hoặc rỗng nếu đang ở trong dự án, key = logo nếu là logo, text = ghi chú mô tả thứ trong ảnh. Chỉ dùng khi họ muốn lưu hoặc dùng tệp đó cho video",
     "folder_add": "cho dự án đọc thêm một thư mục trên máy: value = đường dẫn đúng như chủ kênh gõ",
     "strategy": "lập lại chiến lược: id = số dự án hoặc 0, các video chưa viết kịch bản bị hủy",
+    "decide": "trả lời việc đang chờ CEO trong cho_ceo_duyet (chiến lược, kế hoạch, ý tưởng): id, key = ok hoặc no, text = lý do khi trả lại. Video thì dùng video_approve, truyện tranh thì dùng comic_ok",
+    "skill_add": "dạy thêm một skill cho một vai trong đội: key = " + "/".join(crew.ROLES) + ", title = tên skill, value = một câu giúp việc gì, text = hướng dẫn đầy đủ từng bước, viết theo ý chủ kênh",
     "report": "viết báo cáo ngay", "stats": "lấy số liệu mới ngay",
     "pause": "tạm dừng mọi việc", "start": "chạy tiếp",
 }
 NAMES = {"project_add": "Tạo dự án", "video_add": "Thêm video", "video_read": "Đọc video", "video_rewrite": "Sửa kịch bản", "video_replot": "Viết cốt truyện khác", "video_title": "Đổi tiêu đề", "rush": "Làm ngay", "comic_draw": "Vẽ truyện tranh", "comic_ok": "Dựng video theo truyện tranh", "video_time": "Đổi giờ đăng",
          "video_approve": "Duyệt đăng video", "video_cancel": "Hủy video", "goal_add": "Thêm mục tiêu", "goal_close": "Kết thúc mục tiêu", "setting": "Đổi cài đặt",
          "strategy": "Lập lại chiến lược", "plan": "Lập kế hoạch", "phase_add": "Thêm phase", "phase_start": "Chạy phase", "phase_drop": "Bỏ phase", "step_add": "Thêm bước",
-         "step_drop": "Bỏ bước", "note_save": "Ghi kiến thức", "look_up": "Xem thông tin dự án", "file_find": "Tìm trong máy", "file_read": "Đọc file", "attach_read": "Đọc tệp", "attach_save": "Lưu tệp vào dự án", "folder_add": "Cho AI đọc thư mục", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
+         "step_drop": "Bỏ bước", "note_save": "Ghi kiến thức", "look_up": "Xem thông tin dự án", "file_find": "Tìm trong máy", "file_read": "Đọc file", "attach_read": "Đọc tệp", "attach_save": "Lưu tệp vào dự án", "folder_add": "Cho AI đọc thư mục", "decide": "Duyệt việc đội trình", "skill_add": "Thêm skill", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
 
 
 class Action(M):
     do: Literal["project_add", "video_add", "video_read", "video_rewrite", "video_replot", "video_title", "rush", "comic_draw", "comic_ok", "video_time", "video_approve", "video_cancel", "goal_add", "goal_close", "setting",
-                "strategy", "plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_drop", "note_save", "look_up", "file_find", "file_read", "attach_read", "attach_save", "folder_add", "report", "stats", "pause", "start"]
+                "strategy", "plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_drop", "note_save", "look_up", "file_find", "file_read", "attach_read", "attach_save", "folder_add", "decide", "skill_add", "report", "stats", "pause", "start"]
     id: int = Field(description="Số của video, mục tiêu, dự án, phase, bước hoặc ghi chú, tùy việc; 0 nếu không dùng")
     title: str = Field(description="'' nếu không dùng")
     text: str = Field(description="'' nếu không dùng")
@@ -115,7 +117,7 @@ Chủ kênh đang ở trong dự án '{}'. Mọi lệnh là về dự án này, 
 
 def _risky(a: dict) -> bool:
     """Steps that put something on YouTube without review or can't be taken back get one button press from the owner."""
-    return a["do"] in ("video_approve", "video_cancel", "folder_add") or (a["do"] == "setting" and a["key"] == "require_approval" and a["value"].strip().lower() != "true") or (
+    return a["do"] in ("video_approve", "video_cancel", "folder_add") or a["do"] == "decide" and a["key"].strip().lower() == "ok" or (a["do"] == "setting" and a["key"] == "require_approval" and a["value"].strip().lower() != "true") or (
         a["do"] == "setting" and a["key"] == "privacy" and "public" in a["value"])
 
 
@@ -129,6 +131,9 @@ def label(a: dict) -> str:
         return f"{NAMES[a['do']]}: {r['t'] if r else a['id']}"[:150]
     if a["do"] == "plan":
         return "Lập kế hoạch"
+    if a["do"] == "decide":
+        r = db.one("SELECT title t FROM approvals WHERE id=?", a["id"])
+        return f"{'Duyệt' if a['key'].strip().lower() == 'ok' else 'Trả lại'}: {r['t'] if r else a['id']}"[:150]
     if a["do"] == "setting" and _risky(a):
         return "Đăng video ở chế độ công khai" if a["key"] == "privacy" else "Cho AI tự đăng, không chờ bạn duyệt"
     about = f"#{a['id']} {v['title']}" if v else f"{a['key']} = {a['value']}" if a["do"] == "setting" else a["value"] if a["do"] == "folder_add" else a["title"] or a["text"]
@@ -188,6 +193,14 @@ def perform(a: dict, ch, where="0") -> str:
             return f"Đã lưu vào kiến thức dự án, ghi chú #{phases.save_note(pid, a['title'], a['text'], n or None)}"
         {"phase_start": phases.start_phase, "phase_drop": phases.drop_phase, "step_drop": phases.drop_step}[do](pid, n)
         return {"phase_start": "Phase đã bắt đầu", "phase_drop": "Đã bỏ phần chưa làm của phase", "step_drop": "Đã bỏ bước"}[do]
+    if do == "decide":
+        if a["key"].strip().lower() not in ("ok", "no"):
+            raise ValueError("key phải là ok hoặc no")
+        _mine("approvals", n, ch)
+        return crew.decide(n, a["key"].strip().lower() == "ok", a["text"])
+    if do == "skill_add":
+        role = a["key"].strip().lower()
+        return f"Đã thêm skill cho {crew.ROLES[crew.must(role)][0]}, số {crew.save_skill(role, a['title'], a['text'], a['value'])}. Xem và sửa ở trang Đội ngũ"
     if do == "project_add":
         return f"Đã tạo dự án #{project.create(a['title'], a['text'], '', a['value'], cid, a['key'])}. Thêm logo, ảnh và clip ở trang Dự án"
     if do == "video_add":
@@ -235,6 +248,7 @@ def perform(a: dict, ch, where="0") -> str:
         v = db.loads(a["value"], a["value"])
         v = config.validate(a["key"], a["value"] if isinstance(config.DEFAULTS[a["key"]], str) and not isinstance(v, str) else v)
         engine.put_cfg(engine.must_desk(cid, n), a["key"], v) if a["key"] in config.CHANNEL_KEYS else config.put(a["key"], v)
+        crew.synced(a["key"], v)
         return f"Đã đặt {a['key']} = {json.dumps(v, ensure_ascii=False)}"
     if do in ("pause", "start"):
         config.put("paused", do == "pause")
@@ -268,6 +282,7 @@ def _context(ch, ask="") -> dict:
             "muc_tieu": [{k: g[k] for k in ("id", "text", "metric", "target", "current", "deadline", "project_id")} for g in engine.goals(scope)],
             "lich": [{**v, "publish_at": v["publish_at"] and datetime.fromtimestamp(v["publish_at"], config.tz()).strftime("%Y-%m-%d %H:%M")} for v in
                      db.q(f"SELECT id,title,status,comic truyen_tranh,approved,publish_at,project_id FROM videos WHERE status!='cancelled' AND {engine.mine(scope)} ORDER BY id DESC LIMIT 40")],
+            "cho_ceo_duyet": db.q(f"SELECT id,matter viec,title,note lead_noi FROM approvals WHERE status='wait' AND {engine.mine(scope)} ORDER BY id DESC LIMIT 8"),
             "cong_cu_dung_hinh": _tools(),
             "cai_dat": {k: engine.cfg(ch, k) for k in sorted(SETTINGS)}}
 

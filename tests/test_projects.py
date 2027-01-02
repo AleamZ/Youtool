@@ -72,7 +72,7 @@ def test_shared_channel(web):
 
 def test_cycle_and_pause(world, monkeypatch):
     a = connect("UCa", "SMEW")
-    config.put("ai_provider", "openai")
+    config.put("ai_provider", "openai"); config.put("gates", dict.fromkeys(("strategy", "plan", "publish"), "none"))
     p = project.create("Game Một", "Xếp hình", goal="Ra mắt")
     engine.tick()
     assert [(j["kind"], j["ref"]) for j in db.q("SELECT kind,ref FROM jobs WHERE kind LIKE '%strategy'")] == [("project_strategy", p)]

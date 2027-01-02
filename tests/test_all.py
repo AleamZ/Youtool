@@ -18,13 +18,13 @@ def small(schema, prompt=""):
 @pytest.fixture
 def brain(world, monkeypatch):
     calls = []
-    def call(provider, system, prompt, schema, note):
+    def call(provider, system, prompt, schema, note, images=()):
         calls.append(note)
         ai.record("ai", 1000, 0.01, note)
         return json.dumps(small(schema)) if schema else "Dữ kiện: https://example.org"
     monkeypatch.setattr(ai, "_call", call)
     config.put("ai_provider", "anthropic"); config.put("elevenlabs_key", "k"); config.put("google_client_id", "c"); config.put("google_client_secret", "s")
-    config.put("last_report", config.today())
+    config.put("last_report", config.today()); config.put("gates", {"strategy": "lead"})  # CEO duyệt chiến lược: xem test_crew
     return calls
 
 
@@ -87,7 +87,7 @@ def test_upload_resumes_without_duplicates(world, brain, mode):
     connect("a"); make_ready("short")
     world["fail"] = mode
     engine.tick(); j = engine.claim(False)
-    while j["kind"] != "publish": engine.execute(j); j = engine.claim(False)
+    while j["kind"] != "publish": engine.execute(j); engine.tick(); j = engine.claim(False)
     engine.execute(j)
     assert db.one("SELECT status FROM jobs WHERE id=?", j["id"])["status"] == "queued"
     db.run("UPDATE jobs SET run_at=0")

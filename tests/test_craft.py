@@ -28,7 +28,7 @@ def test_weak_story_is_rewritten_and_a_bad_plot_replaced(sea, monkeypatch):
         return was(provider, system, prompt, schema, note, images)
     monkeypatch.setattr(ai, "_call", call)
     vid = video(pid); db.update("videos", vid, angle="Đèn tắt giữa hội. Yêu cầu của chủ kênh: có con mèo"); engine.job_script(vid)
-    notes = [n for n, *_ in asked]; assert notes == ["ý tưởng truyện", "cốt truyện", "truyện 3D", "duyệt nội dung", "đọc thử truyện", "sửa truyện 3D", "duyệt nội dung"]
+    notes = [n for n, *_ in asked if n.startswith(("Lead", "chỉnh dựng", "đóng gói")) is False]; assert notes == ["ý tưởng truyện", "cốt truyện", "truyện 3D", "duyệt nội dung", "đọc thử truyện", "sửa truyện 3D", "duyệt nội dung"]
     q = {n: p for n, p, _ in asked}; assert "what-if" in q["ý tưởng truyện"].lower() and "Comedy Craft" in q["cốt truyện"] and "CỐT TRUYỆN ĐÃ CHỐT" in q["truyện 3D"] and "Mở đầu chậm. Sửa: Vào thẳng chuyện." in q["sửa truyện 3D"]
     m = json.loads(db.one("SELECT script FROM videos WHERE id=?", vid)["script"])["main"]; assert m["plot"]["title"] == "Đèn sợ tối" and m["plot"]["genre"] == "comedy"
     # sửa tay hoặc sửa theo lời nhắn vẫn giữ cốt truyện

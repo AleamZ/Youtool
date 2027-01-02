@@ -1,5 +1,5 @@
 """Offline sample brain, so the whole pipeline can be tried with no keys. Demo videos are never uploaded."""
-from .schemas import Ideas, Knowledge, Plan, ReportText, Review, Script, Strategy, Translation
+from .schemas import Cuts, Ideas, Knowledge, Package, Plan, ReportText, Review, Script, SkillDraft, Strategy, Translation, Verdict
 
 
 def _scene(narration, visual, heading, **kw):
@@ -49,6 +49,14 @@ def answer(schema, prompt):
                  points=["Short wavelength", "Strong scattering", "From everywhere"], stat="", bar_labels=[])])
     elif schema is Review:
         d = dict(ok=True, score=90, issues=[])
+    elif schema is Verdict:
+        d = dict(ok=True, reason="Hợp mục tiêu.", fix="", ceo=False, drop=[])
+    elif schema is Cuts:
+        d = dict(cuts=[])
+    elif schema is Package:
+        d = dict(title="Vì sao bầu trời màu xanh?", thumbnail_text="Trời xanh vì sao?", description="Video mẫu do chế độ thử tạo ra.", tags=["khoa học"])
+    elif schema is SkillDraft:
+        d = dict(name="Skill mẫu", about="Bản mẫu", text="- Làm theo mẫu.")
     elif schema is ReportText:
         d = dict(body="Đây là báo cáo mẫu của chế độ thử.")
     return schema.model_validate(d)

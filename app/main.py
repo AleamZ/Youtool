@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import accounts, activity, ai, attach, cast, chat, comic, config, db, engine, film, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube, version
+from . import accounts, activity, ai, attach, cast, chat, comic, config, crew, db, engine, film, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube, version
 from . import models as offers
 
 STATIC = Path(__file__).with_name("static")
@@ -30,6 +30,7 @@ async def lifespan(_):
     config.bootstrap()
     tools.refresh_path()
     chat.recover()
+    crew.seed()
     threads = engine.start() if os.environ.get("YOUTOOL_ENGINE", "1") == "1" else []
     async with mcp_server.mcp.session_manager.run():
         yield
@@ -122,9 +123,9 @@ def state(channel: int = 0):
         o.srt_path IS NOT NULL srt, o.thumb_path IS NOT NULL thumb,(SELECT views FROM stats WHERE scope='video' AND ref=o.youtube_id ORDER BY day DESC LIMIT 1) views FROM outputs o ORDER BY o.kind='dub',o.kind='channel',o.id""")
     for v in vids:
         v["outputs"] = [o for o in outs if o["video_id"] == v["id"]]
-        v["see"] = comic.waits(v)
+        v["see"], v["ask"] = comic.waits(v), crew.needs_ceo(v)
     goals = engine.goals(ch)
-    return {"paused": config.get("paused"), "setup": tools.setup(bool(goals) or bool(db.one("SELECT 1 FROM goals g JOIN projects p ON p.id=g.project_id WHERE g.status='active' AND p.status='active'"))), "results": engine.performance(engine.everything(ch), 30), "projects": project.public(), "todo": engine.todos(), "activity": activity.public(), "channel": k, "goals": goals, "campaign": engine.campaign(ch), "videos": vids,
+    return {"paused": config.get("paused"), "setup": tools.setup(bool(goals) or bool(db.one("SELECT 1 FROM goals g JOIN projects p ON p.id=g.project_id WHERE g.status='active' AND p.status='active'"))), "results": engine.performance(engine.everything(ch), 30), "projects": project.public(), "todo": engine.todos(), "activity": activity.public(), "crew": crew.public(k), "channel": k, "goals": goals, "campaign": engine.campaign(ch), "videos": vids,
             "chrome": studio.status, "found": [{k: f[k] for k in ("yt_id", "title", "label")} | {"handle": f.get("handle", ""), "avatar": studio.avatar_file(f["yt_id"]).exists()} for f in studio.found()], "channels": [{**c, "avatar": studio.avatar_file(c["yt_id"]).exists()} for c in db.q("SELECT id,title,yt_id,handle,language,follows,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id")],
             "stats": db.q(f"SELECT day,SUM(views) views,SUM(subscribers) subscribers,SUM(watch_hours) watch_hours,{engine.CTR} ctr FROM stats WHERE scope='channel' AND ref IN({engine.GROUP}) GROUP BY day ORDER BY day", k, k),
             "jobs": db.q("SELECT id,kind,ref,status,run_at,error FROM jobs WHERE status!='done' ORDER BY status='running' DESC,run_at LIMIT 30"),
@@ -140,6 +141,7 @@ def video(vid: int):
     v["gio_dang"] = v["publish_at"] and datetime.fromtimestamp(v["publish_at"], config.tz()).strftime("%Y-%m-%dT%H:%M")
     v["editable"] = v["status"] in engine.EDITABLE and not any(o["youtube_id"] for o in v["outputs"])
     v["see"], v["panels"] = comic.waits(v), comic.panels(vid, v["script"]["main"], v["format"], v["main"]) if v["script"] else []
+    v["lead"] = db.q("SELECT matter,status,note FROM approvals WHERE ref=? AND by_='lead' AND note!='' AND id IN(SELECT MAX(id) FROM approvals WHERE ref=? AND by_='lead' GROUP BY matter) ORDER BY id", vid, vid)
     v["drawing"] = bool(db.one("SELECT 1 FROM jobs WHERE kind='comic' AND ref=? AND status IN('queued','running')", vid))
     v["files"] = {o["language"]: {"id": o["id"], "video": bool(o["video_path"] and Path(o["video_path"]).exists()), "kind": o["kind"],
                                   "thumbs": [n for n in range(1, media.THUMBS + 1) if engine.thumb_file(vid, o["language"], n).exists()]}
@@ -184,6 +186,7 @@ def settings(b: dict, channel: int = 0, project: int = 0):
             engine.put_cfg(ch, k, v)
         else:
             config.put(k, v)
+            crew.synced(k, v)
     if "paused" in clean:
         if clean["paused"]:
             activity.stop()
@@ -222,6 +225,80 @@ class NewVideo(BaseModel):
 @web.post("/api/videos", dependencies=OWNER)
 def new_video(b: NewVideo, channel: int = 0):
     return {"id": mcp_server.add_video(b.title, b.angle, b.format, channel, b.project)}
+
+
+# ---- đội ngũ và duyệt việc ---------------------------------------------------
+class Decision(BaseModel):
+    ok: bool
+    note: str = ""
+
+
+@web.post("/api/approvals/{aid}", dependencies=OWNER)
+def approval(aid: int, b: Decision):
+    text = crew.decide(aid, b.ok, b.note)
+    engine.kick()
+    return {"text": text}
+
+
+class Gate(BaseModel):
+    who: str
+
+
+@web.put("/api/gates/{matter}", dependencies=OWNER)
+def gate_set(matter: str, b: Gate):
+    crew.set_gate(matter, b.who)
+    engine.kick()
+    return {"ok": True}
+
+
+@web.get("/api/crew/{role}", dependencies=OWNER)
+def crew_member(role: str):
+    return crew.member(role)
+
+
+class Member(BaseModel):
+    on: bool | None = None
+    job: str | None = None
+    model: str | None = None
+
+
+@web.put("/api/crew/{role}", dependencies=OWNER)
+def crew_save(role: str, b: Member):
+    crew.save_role(role, **b.model_dump())
+    return crew.member(role)
+
+
+class Skill(BaseModel):
+    name: str = ""
+    about: str = ""
+    text: str
+    tasks: list[str] = []
+    on: bool = True
+
+
+@web.post("/api/crew/{role}/skills", dependencies=OWNER)
+def skill_new(role: str, b: Skill):
+    return {"id": crew.save_skill(role, b.name, b.text, b.about, b.tasks, b.on)}
+
+
+@web.put("/api/crew/{role}/skills/{sid}", dependencies=OWNER)
+def skill_save(role: str, sid: int, b: Skill):
+    return {"id": crew.save_skill(role, b.name, b.text, b.about, b.tasks, b.on, sid)}
+
+
+@web.delete("/api/crew/{role}/skills/{sid}", dependencies=OWNER)
+def skill_drop(role: str, sid: int):
+    crew.drop_skill(role, sid)
+    return {"ok": True}
+
+
+class Want(BaseModel):
+    want: str
+
+
+@web.post("/api/crew/{role}/draft", dependencies=OWNER)
+def skill_draft(role: str, b: Want):
+    return crew.draft_skill(role, b.want)
 
 
 # ---- dự án ------------------------------------------------------------------

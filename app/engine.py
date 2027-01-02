@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 from pydantic import ValidationError
 
-from . import activity, acting, ai, comic, config, craft, db, film as filming, gen, media, studio, unity, version, voice, youtube
+from . import activity, acting, ai, comic, config, craft, crew, db, film as filming, gen, media, studio, unity, version, voice, youtube
 from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
 
 LIVE = "('planned','needs_script','needs_translation','scripted','ready')"  # video còn trên đường tới kênh
@@ -248,7 +248,7 @@ def job_project_plan(pid):
     from . import phases
     d = desk(pid=pid)
     if d.project and d.project["status"] == "active" and not phases.has_open(pid):
-        phases.make(d)
+        phases.make(d, ordered=False)
 
 
 def job_project_step(sid):
@@ -276,12 +276,14 @@ def strategy_job(ch) -> tuple:
 
 def make_strategy(ch):
     demo = config.get("ai_provider") == "demo"
-    s = ai.ask(Strategy, rules(proj(ch)), "Lập chiến lược và chiến dịch cho kênh từ mục tiêu dưới đây. Dựa vào kết quả thực tế nếu có: "
-               "giữ thứ hiệu quả, bỏ thứ không hiệu quả. " + (ABOUT if proj(ch) else "") + acting.style_note(proj(ch)) + LEARN + data({**context(ch), "ket_qua": performance(ch)}), "chiến lược")
-    set_strategy(s, demo, ch)
+    make = lambda more="": ai.ask(Strategy, rules(proj(ch)), "Lập chiến lược và chiến dịch cho kênh từ mục tiêu dưới đây. Dựa vào kết quả thực tế nếu có: "
+               "giữ thứ hiệu quả, bỏ thứ không hiệu quả. " + (ABOUT if proj(ch) else "") + acting.style_note(proj(ch)) + LEARN + data({**context(ch), "ket_qua": performance(ch)}) + crew.returned("strategy", ch) + more, "chiến lược")
+    if s := crew.clear("strategy", ch, lambda s: s.name, make(), make, lambda s: s.model_dump()):
+        set_strategy(s, demo, ch)
 
 
 def set_strategy(s: Strategy, demo, ch) -> int:
+    db.run("DELETE FROM approvals WHERE status='wait' AND matter IN('strategy','plan','ideas') AND " + mine(ch))  # bản trình cũ không còn đúng
     db.run("UPDATE campaigns SET status='archived' WHERE status='active' AND " + mine(ch))
     db.run("UPDATE videos SET status='cancelled' WHERE status IN('planned','needs_script') AND " + mine(ch))
     if proj(ch):
@@ -340,14 +342,22 @@ def job_ideas(cid):
         return
     demo, n = config.get("ai_provider") == "demo", max(3, min(10, cfg(ch, "videos_per_week")))
     old = [v["title"] for v in db.q(f"SELECT title FROM videos WHERE {mine(everything(ch))} ORDER BY id DESC LIMIT 150")]
-    r = ai.ask(Ideas, rules(proj(ch)), f"Đề xuất đúng {n} ý tưởng video cho chiến dịch, bằng ngôn ngữ '{main_lang(ch)}'. Không trùng ý với video đã có. "
+    make = lambda more="": ai.ask(Ideas, rules(proj(ch)), f"Đề xuất đúng {n} ý tưởng video cho chiến dịch, bằng ngôn ngữ '{main_lang(ch)}'. Không trùng ý với video đã có. "
                "Ưu tiên kiểu tiêu đề và chủ đề từng có ctr và watched cao. " + (ABOUT + "Nếu có tư liệu thật thì ưu tiên ý tưởng quay quanh tư liệu đó.\n" if proj(ch) else "") + acting.style_note(proj(ch)) + LEARN
-               + data({"chien_luoc": c["strategy"], **context(ch), "video_da_co": old, "ket_qua": performance(ch)}), "ý tưởng")
-    have = {t.casefold() for t in old}
-    for i in r.ideas[:n]:
-        if i.title.casefold() not in have:
-            add_video(i.title, i.angle, i.format, demo, ch)
-    db.log(f"Đã thêm {min(n, len(r.ideas))} ý tưởng video{at(ch)}")
+               + data({"chien_luoc": c["strategy"], **context(ch), "video_da_co": old, "ket_qua": performance(ch)}) + crew.returned("ideas", ch) + more, "ý tưởng")
+    r = make()
+    r.ideas = r.ideas[:n]
+    if r := crew.clear("ideas", ch, lambda r: f"{len(r.ideas)} ý tưởng: " + "; ".join(i.title for i in r.ideas), r, make, lambda r: [{"so": k, **i.model_dump()} for k, i in enumerate(r.ideas, 1)]):
+        r.ideas = r.ideas[:n]
+        put_ideas(r, ch, demo)
+
+
+def put_ideas(r: Ideas, ch, demo=False):
+    have = {v["title"].casefold() for v in db.q(f"SELECT title FROM videos WHERE {mine(everything(ch))} ORDER BY id DESC LIMIT 150")}
+    new = [i for i in r.ideas if i.title.casefold() not in have]
+    for i in new:
+        add_video(i.title, i.angle, i.format, demo, ch)
+    db.log(f"Đã thêm {len(new)} ý tưởng video{at(ch)}")
 
 
 LOCAL_MODELS = 6
@@ -426,7 +436,7 @@ def job_script(vid):
         if acting.style(p) == "story_wait":
             raise ValueError("Dự án chọn kiểu nhân vật 3D diễn nhưng chưa có nhân vật nào dùng được. Mở dự án > Tư liệu > Thư mục trên máy để chọn thư mục game, và cài Unity, Blender trong Cài đặt")
         if acting.style(p) == "story":
-            save_script(vid, *write_story(v, p))
+            finish_script(v, *write_story(v, p))
             return
         facts = ai.research(f"{v['title']} ({v['angle']})" + (f". Sản phẩm: {p['name']}, trang chính thức: {p['links'] or 'chưa có'}" if p else ""))
         past = performance(desk_of(v), 10)
@@ -434,13 +444,24 @@ def job_script(vid):
         base = script_prompt(v) + learn + ("\nChỉ dùng số liệu có trong phần nghiên cứu và ghi URL vào sources.\n" + data(facts) if facts else "")
         s = normalize(ai.ask(Script, rules(p), base, "kịch bản").model_dump(), v["project_id"])
         r = review(v, s)
+
+        def again(issues):
+            new = normalize(ai.ask(Script, rules(p), base + "\nBản trước bị trả lại, hãy viết lại và sửa hết các lỗi:\n" + data({"ban_truoc": s, "loi": issues}), "sửa kịch bản").model_dump(), v["project_id"])
+            return new, review(v, new)
         if not r.ok:
-            s = normalize(ai.ask(Script, rules(p), base + "\nBản trước bị trả lại, hãy viết lại và sửa hết các lỗi:\n" + data({"ban_truoc": s, "loi": r.issues}), "sửa kịch bản").model_dump(), v["project_id"])
-            r = review(v, s)
+            s, r = again(r.issues)
     except ai.WaitForMCP:
         db.update("videos", vid, status="needs_script")
         return
-    save_script(vid, s, r)
+    finish_script(v, s, r, lambda fix: again([fix]))
+
+
+def finish_script(v, s: dict, r: Review, redo=None):
+    """From a written and checked script to one the crew is done with: the Lead signs, the editor and SEO add their part."""
+    if r.ok:
+        s, r = crew.sign_script(v, s, r, redo)
+        s = crew.polish(v, s)
+    save_script(v["id"], s, r)
 
 
 LONG = re.compile(r"(mục tiêu|tối thiểu|ít nhất|khoảng|tầm|cỡ|chừng|dài|thời lượng|dưới|tối đa|phim|video|kịch bản|bản|tập)[^.\n\d]{0,25}?(?:tập \d+[^.\n\d]{0,25}?)?(\d{1,2})(?:\s*(?:-|–|đến|tới)\s*(\d{1,2}))?\s*(?:phút|phut|minutes?|mins?)\b(?! (?:đầu|cuối|trước|sau|nữa))")
@@ -581,9 +602,9 @@ def about(s: dict) -> str:
 
 
 def film(vid, now=False):
-    """Queue what comes after the script: the comic while the owner has not seen it, then the video."""
+    """Queue what comes after the script: the comic while nobody has passed it, then the video."""
     v = db.one("SELECT * FROM videos WHERE id=?", vid)
-    kind = "comic" if comic.first(v) else "render"
+    kind = "render" if not comic.first(v) else "lead_comic" if v["comic"] == "lead" else "comic"
     db.hurry(kind, vid) if now or v["rush"] else db.enqueue(kind, vid)
 
 
@@ -594,10 +615,64 @@ def job_comic(vid):
             return
         s, lang = db.loads(v["script"])["main"], main_lang(channel(v["channel_id"]))
         comic.draw(vid, s, v["format"], lang, v["project_id"], vid)
-        if db.run("UPDATE videos SET comic=CASE comic WHEN 'ok' THEN 'ok' ELSE 'wait' END WHERE id=? AND script=?", vid, v["script"]):
+        to = "lead" if crew.gate("comic") == "lead" and comic.first(v) else "wait"
+        if db.run("UPDATE videos SET comic=CASE comic WHEN 'ok' THEN 'ok' ELSE ? END WHERE id=? AND script=?", to, vid, v["script"]):
             break  # kịch bản đổi trong lúc vẽ thì vẽ nốt phần đã đổi
     comic.tidy(vid, s, v["format"], lang)
     db.log(f"Vẽ xong truyện tranh của video #{vid}: {v['title']}" + (". Chờ bạn xem rồi mới dựng video" if comic.waits(db.one("SELECT * FROM videos WHERE id=?", vid)) else ""))
+
+
+def job_lead_comic(vid):
+    """The Lead looks at the comic for the owner; doubts go to the owner, who finds it waiting as usual."""
+    v = db.one("SELECT * FROM videos WHERE id=?", vid)
+    if not v or v["status"] != "scripted" or v["comic"] != "lead":
+        return
+    s, note = db.loads(v["script"])["main"], ""
+    if crew.gate("comic") == "lead":
+        names = comic.panels(vid, s, v["format"], main_lang(channel(v["channel_id"])))
+        if not names or not all(names):
+            db.update("videos", vid, comic="")  # thiếu khung thì vẽ tiếp đã
+            return
+        try:
+            d = crew.look_comic(v, s, [comic.file(vid, n) for n in names])
+            if d.ok and not d.ceo:
+                if db.run("UPDATE videos SET comic='ok' WHERE id=? AND script=? AND comic='lead' AND status='scripted'", vid, v["script"]):
+                    crew.record("comic", desk_of(v), v["title"], "ok", d.reason, ref=vid)
+                    film(vid)
+                return
+            note = d.reason if d.ceo else d.fix or d.reason
+        except Exception as e:
+            if getattr(e, "wait", 0) or isinstance(e, (ai.CapReached, activity.Stopped)):
+                raise  # hết lượt thì đợi, không đẩy việc sang chủ kênh
+            note = f"Lead chưa xem được: {str(e)[:200]}"
+    if db.run("UPDATE videos SET comic='wait' WHERE id=? AND script=? AND comic='lead'", vid, v["script"]):
+        crew.ask_ceo("comic", desk_of(v), v["title"], note, vid)
+
+
+def job_lead_post(vid):
+    """The Lead's last look at a finished video. approved=2 is the Lead's signature, 1 the owner's."""
+    v = db.one("SELECT * FROM videos WHERE id=?", vid)
+    o = db.one("SELECT * FROM outputs WHERE video_id=? AND kind='main'", vid)
+    if not v or not o or v["status"] != "ready" or v["approved"] or v["demo"] or crew.gate("publish") != "lead" or crew.waiting("publish", ref=vid):
+        return
+    said = db.one("SELECT status,note FROM approvals WHERE matter='script' AND ref=? ORDER BY id DESC LIMIT 1", vid)
+    if said and said["status"] == "up":  # Lead đã muốn CEO quyết từ lúc đọc kịch bản
+        ok, note = False, said["note"]
+    else:
+        try:
+            d = crew.look_post(v, db.loads(v["script"])["main"], o)
+            ok, note = d.ok and not d.ceo, d.reason if d.ok or d.ceo else d.fix or d.reason
+        except Exception as e:
+            if getattr(e, "wait", 0) or isinstance(e, (ai.CapReached, activity.Stopped)):
+                raise
+            ok, note = False, f"Lead chưa xem được: {str(e)[:200]}"
+    now = db.one("SELECT script,status FROM videos WHERE id=?", vid)
+    if now["script"] != v["script"] or now["status"] != "ready":
+        return  # vừa bị sửa, lượt sau xem bản mới
+    if not ok:
+        crew.ask_ceo("publish", desk_of(v), v["title"], note, vid)
+    elif db.run("UPDATE videos SET approved=2 WHERE id=? AND approved=0 AND status='ready' AND script=?", vid, v["script"]):
+        crew.record("publish", desk_of(v), v["title"], "ok", note, ref=vid)
 
 
 def draw_comic(vid) -> str:
@@ -631,6 +706,7 @@ def film_comic(vid) -> str:
         db.run("DELETE FROM outputs WHERE video_id=?", vid)
         db.run("DELETE FROM jobs WHERE status IN('queued','failed') AND kind IN('script','comic','render') AND ref=?", vid)
         db.update("videos", vid, status="scripted", comic="ok", approved=0, error="", tries=0)
+        crew.ceo_did("comic", v)
         film(vid)
     db.log(f"Chủ kênh đã xem truyện tranh của video #{vid}, bắt đầu dựng")
     return f"Đã nhận, video #{vid} {soon(desk_of(v))}" if v["rush"] else f"Đã nhận, video #{vid} được xếp để dựng"
@@ -687,7 +763,7 @@ def job_publish(oid):
     v = o and db.one("SELECT * FROM videos WHERE id=?", o["video_id"])
     if not o or v["demo"] or v["status"] not in ("ready", "published") or (o["youtube_id"] and o["extras_done"]):
         return
-    if config.get("require_approval") and not v["approved"]:
+    if not o["youtube_id"] and not db.one(f"SELECT 1 FROM videos WHERE id=? {crew.posts()}", v["id"]):
         return
     d = db.loads(v["script"])
     if not o["youtube_id"]:
@@ -784,10 +860,11 @@ def todos() -> list[dict]:
     n = sum(activity.spent(v) for v in db.q("SELECT id,status,tries FROM videos WHERE status='held'"))
     if n:
         add(f"Xem {n} video đang bị giữ lại", "video")
-    if config.get("require_approval"):
-        n = db.one("SELECT COUNT(*) n FROM videos WHERE status='ready' AND approved=0")["n"]
-        if n:
-            add(f"Duyệt {n} video chờ đăng", "video")
+    n = sum(crew.needs_ceo(v) for v in db.q("SELECT id,status,approved,demo FROM videos WHERE status='ready' AND approved!=1"))
+    if n:
+        add(f"Duyệt {n} video chờ đăng", "video")
+    for a in db.q("SELECT matter,title FROM approvals WHERE status='wait' AND payload IS NOT NULL ORDER BY id"):
+        add(f"Duyệt {crew.MATTERS[a['matter']][0].lower()}: {a['title'][:120]}", "doi")
     n = sum(comic.waits(v) for v in db.q("SELECT status,comic,demo FROM videos WHERE status='scripted'"))
     if n:
         add(f"Xem truyện tranh của {n} video để YouTool dựng phim", "video")
@@ -861,10 +938,15 @@ def job_report(cid):
 def save_report(body, f, ch):
     db.run("INSERT OR REPLACE INTO reports(day,body,facts,created,channel_id) VALUES(?,?,?,?,?)", config.today(), body, json.dumps(f or facts(ch), ensure_ascii=False), time.time(), key(ch) or 0)
     db.log(f"Đã có báo cáo ngày {config.today()}{at(ch)}")
+    tell(f"Báo cáo {config.today()}{at(ch)}\n\n{body.replace('**', '')}")
+
+
+def tell(text: str):
+    """A message to the owner's phone, when they set up Telegram."""
     if config.get("telegram_token") and config.get("telegram_chat"):
         try:
             r = httpx.post(f"https://api.telegram.org/bot{config.get('telegram_token')}/sendMessage", timeout=30,
-                           json={"chat_id": config.get("telegram_chat"), "text": f"Báo cáo {config.today()}{at(ch)}\n\n{body.replace('**', '')}"[:4000]})
+                           json={"chat_id": config.get("telegram_chat"), "text": text[:4000]})
             if r.status_code >= 400:
                 db.log(f"Telegram trả lỗi {r.status_code}", "warn")
         except httpx.HTTPError as e:
@@ -948,6 +1030,8 @@ def resume_video(vid) -> str:
     status = "ready" if outs else "scripted" if v["script"] else "planned"
     seen = bool(outs) and v["status"] != "failed"  # bấm Thử lại khi chưa có phim để xem thì không phải là duyệt đăng
     db.update("videos", vid, status=status, approved=1 if seen else v["approved"], error="", tries=0)
+    if seen:
+        crew.ceo_did("publish", v)
     if status != "ready":
         film(vid) if status == "scripted" else db.enqueue("script", vid)
     return status
@@ -1025,6 +1109,7 @@ def edit_video(vid, lang: str, new: dict) -> bool:
             if thumb_file(vid, lang, n).exists():
                 db.run("UPDATE outputs SET thumb_path=? WHERE video_id=? AND language=? AND thumb_path IS NOT NULL", str(thumb_file(vid, lang, n)), vid, lang)
             if drawn:  # bản dựng cũ không được đăng nhầm nếu dựng lại bị lỗi
+                db.run("DELETE FROM approvals WHERE status='wait' AND ref=?", vid)
                 db.run("DELETE FROM outputs WHERE video_id=?", vid)
             # Chỉ làm lại cảnh đã đổi, để không trả tiền giọng đọc cho phần còn nguyên
             for i in drawn:
@@ -1111,6 +1196,7 @@ def job_replot(vid):
     old = db.loads(v["script"])["main"]
     was = json.dumps(old["plot"], ensure_ascii=False) if old.get("plot") else f"{old['title']}. {old['description'][:600]}\n" + " / ".join(c["narration"][:90] for c in old["scenes"][::max(1, len(old["scenes"]) // 20)])
     s, r = write_story(v, desk_of(v).project, "" if v["replot"] == "-" else v["replot"], avoid=was)
+    s = crew.polish(v, s) if r.ok else s
     replace_script(vid, s, r, v["script"])
     db.update("videos", vid, replot="")
 
@@ -1147,6 +1233,7 @@ def replace_script(vid, s: dict, r: Review | None, was: str | None):
         if db.one("SELECT script FROM videos WHERE id=?", vid)["script"] != was:
             raise ValueError("Kịch bản vừa thay đổi ở nơi khác, hãy thử lại")
         db.update("videos", vid, status="scripted", approved=0, comic="")  # từ đây việc đăng không lấy bản cũ nữa
+        db.run("DELETE FROM approvals WHERE status='wait' AND ref=?", vid)
         db.run("DELETE FROM outputs WHERE video_id=?", vid)
         shutil.rmtree(db.DATA / "videos" / str(vid), ignore_errors=True)
         save_script(vid, s, r)
@@ -1174,6 +1261,7 @@ def set_time(vid, text: str):
 def cancel_video(vid):
     if not db.run("UPDATE videos SET status='cancelled' WHERE id=? AND status NOT IN('published','cancelled')", vid):
         raise ValueError("Không hủy được video đã đăng")
+    db.run("DELETE FROM approvals WHERE status='wait' AND ref=?", vid)
     comic.forget(vid)
     if db.one("SELECT 1 FROM outputs WHERE video_id=? AND youtube_id IS NOT NULL", vid) is None:
         db.run("DELETE FROM jobs WHERE status IN('queued','failed') AND ((kind IN('script','comic','render') AND ref=?) OR (kind='publish' AND ref IN(SELECT id FROM outputs WHERE video_id=?)))", vid, vid)
@@ -1226,8 +1314,12 @@ def plan(ch, provider, now):
         failed = db.one("SELECT 1 FROM jobs WHERE ((kind=? AND ref IS ?) OR (kind='ideas' AND ref IS ?) OR (kind='project_plan' AND ref IS ?)) AND status='failed' AND updated>?", *job, c and c["id"], pkey(ch), now - 6 * 3600)
         if failed or planned:
             pass  # đã thử nhiều lần, nghỉ 6 giờ rồi thử lại; dự án đang có kế hoạch thì làm hết rồi mới tính tiếp
-        elif not c or c["created"] < max(g["created"] for g in gs) or c["created"] < now - 28 * 86400:
+        elif (w := crew.waiting("strategy", ch)) and w["created"] > max(g["created"] for g in gs) and not c:
+            pass  # chiến lược đầu tiên đang chờ CEO duyệt
+        elif (not c or c["created"] < max(g["created"] for g in gs) or c["created"] < now - 28 * 86400) and not (w and w["created"] > max(g["created"] for g in gs)):
             db.enqueue(*job)
+        elif crew.waiting("plan" if proj(ch) else "ideas", ch):
+            pass
         elif proj(ch):
             if provider != "demo" or not db.one("SELECT 1 FROM phases WHERE project_id=?", pkey(ch)):
                 db.enqueue("project_plan", pkey(ch))
@@ -1242,9 +1334,12 @@ def plan(ch, provider, now):
 
     if proj(ch):
         phases.advance(ch, provider)
-    for v in db.q(f"SELECT * FROM videos WHERE status='scripted' AND demo=0 AND {mine(ch)} AND NOT EXISTS(SELECT 1 FROM jobs WHERE kind IN('comic','render') AND ref=videos.id AND status!='done')"):
+    for v in db.q(f"SELECT * FROM videos WHERE status='scripted' AND demo=0 AND {mine(ch)} AND NOT EXISTS(SELECT 1 FROM jobs WHERE kind IN('comic','render','lead_comic') AND ref=videos.id AND status!='done')"):
         if not comic.waits(v):  # ví dụ chủ kênh vừa tắt việc xem truyện tranh trước
             film(v["id"])
+    if crew.gate("publish") == "lead":
+        for v in db.q(f"SELECT id FROM videos WHERE status='ready' AND demo=0 AND approved=0 AND {mine(ch)} AND NOT EXISTS(SELECT 1 FROM approvals WHERE matter='publish' AND ref=videos.id AND status='wait')"):
+            db.enqueue("lead_post", v["id"])
     waiting = db.one("SELECT COUNT(*) n FROM videos WHERE status IN('ready','scripted') AND demo=0 AND " + mine(ch))["n"]
     limit = activity.KEEP if ch else 2  # chưa có kênh thì không tiêu tiền dựng thêm
     if provider == "demo":
@@ -1273,7 +1368,7 @@ def post(ch, now):
     last = db.one("SELECT MAX(published) t FROM outputs WHERE kind='main' AND channel_id=?", k)["t"] or 0
     if now - last >= gap and not db.one("""SELECT 1 FROM jobs j JOIN outputs o ON o.id=j.ref WHERE j.kind='publish' AND o.kind='main' AND o.youtube_id IS NULL
             AND o.channel_id=? AND j.status IN('queued','running')""", k):
-        ok = "AND approved=1" if config.get("require_approval") else ""
+        ok = crew.posts()
         v = db.one(f"SELECT id FROM videos WHERE status='ready' AND demo=0 AND publish_at<=? AND channel_id=? AND {LIVE_PROJECT} {ok} ORDER BY publish_at LIMIT 1", now, k)
         if v:
             db.run("UPDATE outputs SET channel_id=? WHERE video_id=? AND kind='main'", k, v["id"])

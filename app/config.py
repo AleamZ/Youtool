@@ -62,7 +62,8 @@ _over = threading.local()
 @contextmanager
 def override(**k):
     """Other values for some settings, for what this thread does inside the block."""
-    old, _over.d = getattr(_over, "d", None), k
+    old = getattr(_over, "d", None)
+    _over.d = {**(old or {}), **k}
     try:
         yield
     finally:

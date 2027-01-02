@@ -28,9 +28,9 @@ CREATE TABLE IF NOT EXISTS videos(
   id INTEGER PRIMARY KEY, campaign_id INTEGER, title TEXT NOT NULL, angle TEXT NOT NULL DEFAULT '',
   format TEXT NOT NULL DEFAULT 'long', status TEXT NOT NULL DEFAULT 'planned',
   script TEXT, qa TEXT, error TEXT NOT NULL DEFAULT '', publish_at REAL, demo INTEGER NOT NULL DEFAULT 0,
-  approved INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, channel_id INTEGER, project_id INTEGER,
+  approved INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, channel_id INTEGER, project_id INTEGER,  -- approved: 1 chủ kênh duyệt, 2 Lead duyệt
   tries INTEGER NOT NULL DEFAULT 0, rush REAL NOT NULL DEFAULT 0,
-  comic TEXT NOT NULL DEFAULT '', replot TEXT NOT NULL DEFAULT '');         -- truyện tranh xem trước: rỗng là chưa vẽ xong, wait là chờ chủ kênh xem, ok là được dựng. tries: số lần YouTool đã tự làm lại sau khi hỏng
+  comic TEXT NOT NULL DEFAULT '', replot TEXT NOT NULL DEFAULT '');         -- truyện tranh xem trước: rỗng là chưa vẽ xong, lead là chờ Lead xem, wait là chờ chủ kênh xem, ok là được dựng. tries: số lần YouTool đã tự làm lại sau khi hỏng
 CREATE TABLE IF NOT EXISTS projects(       -- mỗi sản phẩm một dự án; project_id NULL ở bảng khác: nội dung chung của kênh
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, brief TEXT NOT NULL DEFAULT '', audience TEXT NOT NULL DEFAULT '', links TEXT NOT NULL DEFAULT '',
   channel_id INTEGER, settings TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'active', created REAL NOT NULL);  -- active | paused | closed
@@ -70,6 +70,12 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts REAL NOT NULL, leve
 CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, ts REAL NOT NULL, channel_id INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL,
   text TEXT NOT NULL, actions TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT '', project_id INTEGER, extra TEXT NOT NULL DEFAULT '{}');  -- state: '' | working | error
 CREATE TABLE IF NOT EXISTS chat_files(id INTEGER PRIMARY KEY, chat_id INTEGER, name TEXT NOT NULL, kind TEXT NOT NULL, file TEXT NOT NULL, created REAL NOT NULL);  -- kind: image | clip | doc
+CREATE TABLE IF NOT EXISTS skills(         -- skill của từng vai trong đội; tasks: việc dùng tới, [] là mọi việc
+  id INTEGER PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, tasks TEXT NOT NULL DEFAULT '[]', on_ INTEGER NOT NULL DEFAULT 1, created REAL NOT NULL, updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS approvals(      -- status: wait (chờ CEO) | ok | no | up (Lead muốn CEO xem bản cuối); by_: lead | ceo; ref: video
+  id INTEGER PRIMARY KEY, matter TEXT NOT NULL, ref INTEGER, channel_id INTEGER, project_id INTEGER, title TEXT NOT NULL, payload TEXT, status TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '', by_ TEXT NOT NULL, created REAL NOT NULL, decided REAL);
+CREATE INDEX IF NOT EXISTS approvals_of ON approvals(matter, ref, status);
 CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, ts REAL NOT NULL, day TEXT NOT NULL,
   provider TEXT NOT NULL, units REAL NOT NULL, usd REAL NOT NULL, note TEXT NOT NULL DEFAULT '', account INTEGER);
 CREATE TABLE IF NOT EXISTS accounts(       -- state: ok | empty (out of credit until `until`) | bad; tier: 'may' = the computer's own sign-in, 'free' or the plan's name
