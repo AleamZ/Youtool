@@ -892,9 +892,6 @@ def job_cleanup(_):
     db.run("DELETE FROM jobs WHERE status='done' AND updated<?", time.time() - 14 * 86400)
 
 
-JOBS = {k[4:]: f for k, f in list(globals().items()) if k.startswith("job_")}
-
-
 AHEAD = ("planned", "needs_script", "needs_translation", "scripted", "failed", "held")  # video chưa làm xong
 
 
@@ -1279,6 +1276,9 @@ def post(ch, now):
             for o in db.q("SELECT id FROM outputs WHERE video_id=? AND kind IN('main','channel') AND youtube_id IS NULL", v["id"]):
                 if not db.one("SELECT 1 FROM jobs WHERE kind='publish' AND ref=? AND status='failed'", o["id"]):
                     db.enqueue("publish", o["id"])
+
+
+JOBS = {k[4:]: f for k, f in list(globals().items()) if k.startswith("job_")}
 
 
 def claim(render: bool) -> dict | None:

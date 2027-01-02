@@ -38,6 +38,11 @@ def test_weak_story_is_rewritten_and_a_bad_plot_replaced(sea, monkeypatch):
     db.run("DELETE FROM jobs"); before = db.one("SELECT script FROM videos WHERE id=?", vid)["script"]; asked.clear()
     assert "cốt truyện mới" in chat.perform({**dict.fromkeys(("key", "title", "text", "value", "format"), ""), "do": "video_replot", "id": vid}, engine.desk(pid=pid))
     assert db.one("SELECT script FROM videos WHERE id=?", vid)["script"] == before and db.one("SELECT 1 FROM jobs WHERE kind='replot' AND ref=?", vid)
-    engine.job_replot(vid); q = {n: p for n, p, _ in asked}
+    j = engine.claim(False); assert j['kind'] == 'replot'; engine.execute(j); assert db.one('SELECT status FROM jobs WHERE id=?', j['id'])['status'] == 'done'; q = {n: p for n, p, _ in asked}
     assert "truyen_bi_che_tren_video_nay" in q["ý tưởng truyện"] and "Gaya phải giữ" in q["cốt truyện"] and "có con mèo" in q["truyện 3D"] and "Đèn tắt giữa hội" not in q["truyện 3D"]
     v = db.one("SELECT * FROM videos WHERE id=?", vid); assert v["replot"] == "" and v["status"] == "scripted" and v["approved"] == 0
+
+
+def test_every_kind_of_job_can_run():
+    from app import activity
+    assert set(activity.WORK) <= set(engine.JOBS), set(activity.WORK) - set(engine.JOBS)
