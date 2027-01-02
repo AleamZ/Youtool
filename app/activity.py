@@ -7,7 +7,7 @@ from . import db
 _me = threading.local()
 live: dict[int, dict] = {}  # số việc -> bước đang làm và đã được yêu cầu dừng chưa
 
-WORK = {"script": "Viết kịch bản", "render": "Dựng video", "publish": "Đăng video", "project_strategy": "Lập chiến lược", "project_plan": "Lập kế hoạch", "project_step": "Nghiên cứu", "folder_scan": "Tìm file mới trong thư mục",
+WORK = {"script": "Viết kịch bản", "comic": "Vẽ truyện tranh", "render": "Dựng video", "publish": "Đăng video", "project_strategy": "Lập chiến lược", "project_plan": "Lập kế hoạch", "project_step": "Nghiên cứu", "folder_scan": "Tìm file mới trong thư mục",
         "folder_look": "Đọc thư mục", "strategy": "Lập chiến lược kênh", "ideas": "Tìm ý tưởng video", "stats": "Lấy số liệu", "report": "Viết báo cáo", "cleanup": "Dọn dẹp", "channel_info": "Cập nhật mô tả kênh"}
 CAST = {"chup": "Chụp nhân vật", "doc": "Xem dáng và khuôn mặt nhân vật", "quay": "Quay thử một cảnh"}
 
@@ -36,7 +36,7 @@ def say(step: str):
 
 
 def project_of(kind, ref) -> int | None:
-    sql = {"script": "SELECT project_id p FROM videos WHERE id=?", "render": "SELECT project_id p FROM videos WHERE id=?", "publish": "SELECT v.project_id p FROM outputs o JOIN videos v ON v.id=o.video_id WHERE o.id=?",
+    sql = {"script": "SELECT project_id p FROM videos WHERE id=?", "comic": "SELECT project_id p FROM videos WHERE id=?", "render": "SELECT project_id p FROM videos WHERE id=?", "publish": "SELECT v.project_id p FROM outputs o JOIN videos v ON v.id=o.video_id WHERE o.id=?",
            "project_step": "SELECT project_id p FROM steps WHERE id=?", "folder_scan": "SELECT project_id p FROM folders WHERE id=?", "folder_look": "SELECT project_id p FROM folders WHERE id=?",
            "ideas": "SELECT project_id p FROM campaigns WHERE id=?"}.get(kind)
     if kind in ("project_strategy", "project_plan"):
@@ -57,7 +57,7 @@ def stop(pid: int | None = None):
 
 
 def _about(kind, ref) -> str:
-    sql = {"script": "SELECT title t FROM videos WHERE id=?", "render": "SELECT title t FROM videos WHERE id=?", "publish": "SELECT title t FROM outputs WHERE id=?", "project_step": "SELECT title t FROM steps WHERE id=?",
+    sql = {"script": "SELECT title t FROM videos WHERE id=?", "comic": "SELECT title t FROM videos WHERE id=?", "render": "SELECT title t FROM videos WHERE id=?", "publish": "SELECT title t FROM outputs WHERE id=?", "project_step": "SELECT title t FROM steps WHERE id=?",
            "folder_scan": "SELECT path t FROM folders WHERE id=?", "folder_look": "SELECT path t FROM folders WHERE id=?"}.get(kind)
     r = db.one(sql, ref) if sql else None
     return (r["t"] or "") if r else ""
@@ -67,12 +67,12 @@ def _video(kind, ref) -> int | None:
     if kind == "publish":
         r = db.one("SELECT video_id v FROM outputs WHERE id=?", ref)
         return r["v"] if r else None
-    return ref if kind in ("script", "render") else None
+    return ref if kind in ("script", "comic", "render") else None
 
 
 KEEP = 5  # số video làm sẵn chờ đăng của mỗi dự án, đủ rồi thì nghỉ
 AGAIN, TRIES = 6 * 3600, 3  # việc hỏng tự làm lại sau 6 giờ, tối đa 3 lần
-KEPT = ("script", "render", "publish")  # việc gắn với một video
+KEPT = ("script", "comic", "render", "publish")  # việc gắn với một video
 PLANNED = ("project_strategy", "project_plan", "strategy", "ideas", "stats", "report", "cleanup", "folder_scan", "folder_look")  # engine tự xếp lại khi còn cần
 
 
@@ -87,11 +87,12 @@ def _posting(vid) -> bool:
 
 
 def _last(vid) -> float:
-    return db.one("SELECT COALESCE(MAX(updated),0) t FROM jobs WHERE kind IN('script','render') AND ref=?", vid)["t"]
+    return db.one("SELECT COALESCE(MAX(updated),0) t FROM jobs WHERE kind IN('script','comic','render') AND ref=?", vid)["t"]
 
 
 def revive(now: float):
     """Try broken work again without asking. A video that keeps failing its checks is dropped, never posted."""
+    from . import engine
     for v in db.q("SELECT id,title,status,script,tries FROM videos WHERE status IN('failed','held') AND demo=0"):
         if _last(v["id"]) > now - AGAIN:
             continue
@@ -102,9 +103,9 @@ def revive(now: float):
             continue
         made = db.one("SELECT 1 FROM outputs WHERE video_id=?", v["id"])
         status = "scripted" if v["script"] and (made or v["status"] == "failed") else "planned"  # bị giữ lại vì kịch bản chưa đạt thì viết mới
-        db.run("DELETE FROM jobs WHERE status='failed' AND kind IN('script','render') AND ref=?", v["id"])
+        db.run("DELETE FROM jobs WHERE status='failed' AND kind IN('script','comic','render') AND ref=?", v["id"])
         db.update("videos", v["id"], status=status, error="", tries=v["tries"] + 1)
-        db.enqueue("render" if status == "scripted" else "script", v["id"])
+        engine.film(v["id"]) if status == "scripted" else db.enqueue("script", v["id"])
         db.log(f"Tự làm lại video '{v['title']}', lần {v['tries'] + 1}")
     for s in db.q("SELECT s.id,s.title,s.tries FROM steps s JOIN phases f ON f.id=s.phase_id WHERE s.kind='ai' AND s.status='failed' AND s.tries<? AND (f.status IN('running','done') OR s.rush>0)", TRIES):
         j = db.one("SELECT MAX(updated) t FROM jobs WHERE kind='project_step' AND ref=?", s["id"])
@@ -126,7 +127,7 @@ def _again(j) -> float | None:
 
 def hold(p) -> dict | None:
     """Why an active project stands still, and when it goes on by itself."""
-    from . import acting, ai, config, local
+    from . import acting, ai, comic, config, local
     if config.get("ai_provider") in ("none", "mcp", "demo"):
         return None
     full = ai.blocked()
@@ -141,6 +142,9 @@ def hold(p) -> dict | None:
         return {"text": f"Chờ AI nhận ra nhân vật, đã xem {n['d'] or 0}/{n['n']} mô hình. " + (full[0] if full else "Đã dùng hết phần hạn mức API key dành cho việc đọc hôm nay"), "at": full[1] if full else ai.tomorrow()}
     if full:
         return {"text": full[0], "at": full[1]}
+    see = [v for v in db.q("SELECT title,status,comic,demo FROM videos WHERE project_id=? AND status='scripted' ORDER BY publish_at", p["id"]) if comic.waits(v)]
+    if see:
+        return {"text": f"Truyện tranh của '{see[0]['title']}'{f' và {len(see) - 1} video khác' if len(see) > 1 else ''} đã xong, chờ bạn xem rồi mới dựng video", "at": None}
     made = db.q("SELECT title,publish_at,approved FROM videos WHERE project_id=? AND status='ready' AND demo=0 ORDER BY publish_at", p["id"])
     if made and not db.one("SELECT 1 FROM videos WHERE project_id=? AND status='planned' AND demo=0 AND rush>0", p["id"]):
         v, left = made[0], db.one("SELECT COUNT(*) n FROM videos WHERE project_id=? AND status='planned' AND demo=0", p["id"])["n"]
@@ -154,8 +158,8 @@ def hold(p) -> dict | None:
 
 def _ahead(j) -> str:
     """What a queued job that could start now is waiting for: the one before it in the same lane."""
-    lane = "=" if j["kind"] == "render" else "!="
-    r = db.one(f"SELECT kind,ref FROM jobs WHERE status='running' AND kind{lane}'render' ORDER BY updated LIMIT 1")
+    lane = " IN" if j["kind"] in ("comic", "render") else " NOT IN"
+    r = db.one(f"SELECT kind,ref FROM jobs WHERE status='running' AND kind{lane}('comic','render') ORDER BY updated LIMIT 1")
     if not r:
         return ""
     p = db.one("SELECT name FROM projects WHERE id=?", project_of(r["kind"], r["ref"]))
@@ -164,7 +168,7 @@ def _ahead(j) -> str:
 
 def public() -> dict:
     """{"now": [...], "projects": {id: {"now", "next", "waiting", "stuck", "you"}}}; project 0 is the channel's own work."""
-    from . import cast, config
+    from . import cast, comic, config
     out = {p["id"]: {"now": [], "next": None, "waiting": 0, "stuck": [], "you": []} for p in db.q("SELECT id FROM projects WHERE status!='closed'")}
     out[0] = {"now": [], "next": None, "waiting": 0, "stuck": [], "you": []}
     rows = db.q("SELECT * FROM jobs WHERE status IN('running','queued') OR (status='failed' AND updated>?) ORDER BY status='running' DESC,run_at", time.time() - 3 * 86400)
@@ -194,6 +198,9 @@ def public() -> dict:
     for v in db.q("SELECT id,title,status,error,project_id,tries FROM videos WHERE status IN('failed','held')"):
         if (pid := v["project_id"] or 0) in out:
             out[pid]["stuck"].append({"job": None, "project": pid, "work": "Video bị lỗi" if v["status"] == "failed" else "Video đang giữ lại", "about": v["title"], "video": v["id"], "why": (v["error"] or "")[:200], "auto": None if spent(v) else _last(v["id"]) + AGAIN})
+    for v in db.q("SELECT id,title,project_id,status,comic,demo FROM videos WHERE status='scripted'"):
+        if comic.waits(v) and (pid := v["project_id"] or 0) in out:
+            out[pid]["you"].append({"text": f"Xem truyện tranh: {v['title']}", "video": v["id"]})
     if config.get("require_approval"):
         for v in db.q("SELECT id,title,project_id FROM videos WHERE status='ready' AND approved=0 AND demo=0"):
             if (pid := v["project_id"] or 0) in out:
@@ -204,7 +211,7 @@ def public() -> dict:
 
 
 def retry(jid: int):
-    if not db.run("UPDATE jobs SET status='queued', attempts=0, run_at=?, error='' WHERE id=? AND status='failed' AND kind NOT IN('script','render','publish')", time.time(), jid):
+    if not db.run("UPDATE jobs SET status='queued', attempts=0, run_at=?, error='' WHERE id=? AND status='failed' AND kind NOT IN('script','comic','render','publish')", time.time(), jid):
         raise ValueError("Việc này không còn để chạy lại")
     db.run("UPDATE steps SET status='running', result='', tries=0 WHERE status='failed' AND id=(SELECT ref FROM jobs WHERE id=? AND kind='project_step')", jid)
 

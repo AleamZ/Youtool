@@ -867,7 +867,7 @@ def look(fid):
     """Keep going, but let other due work in between."""
     until = time.time() + 600
     while (f := db.one("SELECT f.* FROM folders f JOIN projects p ON p.id=f.project_id WHERE f.id=? AND p.status!='closed'", fid)) and not config.get("paused") and step(f):
-        if time.time() > until or db.one("SELECT 1 FROM jobs WHERE status='queued' AND run_at<=? AND kind!='render'", time.time()):
+        if time.time() > until or db.one("SELECT 1 FROM jobs WHERE status='queued' AND run_at<=? AND kind NOT IN('comic','render')", time.time()):
             return
 
 

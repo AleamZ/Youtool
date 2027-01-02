@@ -117,13 +117,13 @@ def get_video(video_id: int) -> dict:
 
 @mcp.tool()
 def submit_script(video_id: int, script: Script) -> str:
-    """Nộp kịch bản cho video đang ở trạng thái planned, needs_script hoặc held. Việc dựng hình bắt đầu ngay."""
+    """Nộp kịch bản cho video đang ở trạng thái planned, needs_script hoặc held. YouTool vẽ truyện tranh cho chủ kênh xem trước, chủ kênh đồng ý thì mới dựng."""
     v = db.one("SELECT status,script,project_id FROM videos WHERE id=?", video_id)
     if not v or v["status"] not in ("planned", "needs_script", "held"):
         raise ValueError("Video không ở trạng thái nhận kịch bản")
     engine.replace_script(video_id, engine.normalize(script.model_dump(), v["project_id"]), None, v["script"])
     engine.kick()
-    return "Đã nhận kịch bản, bắt đầu dựng"
+    return "Đã nhận kịch bản. " + ("YouTool vẽ truyện tranh, chủ kênh xem xong mới dựng video" if config.get("comic_first") else "Bắt đầu dựng")
 
 
 @mcp.tool()

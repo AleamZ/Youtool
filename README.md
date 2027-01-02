@@ -39,6 +39,14 @@ Mở http://localhost:8080 và làm theo trang **Bắt đầu**. Cách này đ�
 
 Sáu bước, mỗi bước tự đánh dấu khi xong: chuẩn bị máy, bộ não AI, giọng đọc, kênh YouTube, mục tiêu, cách đăng. Trên Windows, ffmpeg, Chrome và Blender cài được bằng một nút (qua winget), và đăng nhập gói Claude hoặc ChatGPT cũng mở từ trang này. Bước cuối chọn **Tôi xem và duyệt** hoặc **AI tự đăng hết**.
 
+## Xem truyện tranh trước khi dựng
+
+Viết xong kịch bản, YouTool vẽ cả video thành truyện tranh: mỗi cảnh một khung, đúng thứ tự, có lời thoại. Cảnh có nhân vật 3D được chụp bằng Unity, mỗi cảnh một hình; cảnh khác cho thấy thẻ chữ, tư liệu hoặc mô tả hình sẽ tạo. Lúc này chưa đọc lời bằng ElevenLabs và chưa dựng phim.
+
+Mở video để xem truyện. Bấm vào khung để phóng to và sửa lời, hoặc bấm **Nhờ AI sửa truyện**; chỉ khung đã đổi được vẽ lại. Bấm **Dựng video** thì YouTool mới dựng. Video đã dựng rồi cũng vẽ được truyện và dựng lại từ đó.
+
+Không muốn bước này thì vào Cài đặt > Đăng video và báo cáo, chọn **Dựng luôn**.
+
 ## Xem và sửa video trước khi đăng
 
 Ở trang **Video**, bấm vào tên video: xem video, sửa tiêu đề, mô tả, thẻ, giờ đăng, chọn một trong ba ảnh bìa, sửa chữ và lời đọc từng cảnh. Chỉ cảnh đã sửa được đọc và dựng lại. Sửa kịch bản thì video cần duyệt lại nếu bạn chọn duyệt tay, và các bản dịch được làm lại nếu sửa bản gốc.

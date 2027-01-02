@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 from pydantic import ValidationError
 
-from . import activity, acting, ai, config, db, gen, media, studio, unity, version, voice, youtube
+from . import activity, acting, ai, comic, config, db, gen, media, studio, unity, version, voice, youtube
 from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
 
 LIVE = "('planned','needs_script','needs_translation','scripted','ready')"  # video còn trên đường tới kênh
@@ -526,7 +526,7 @@ def save_script(vid, s: dict, r: Review | None):
         db.log(f"Giữ lại video #{vid} vì chưa đạt kiểm duyệt: {'; '.join(r.issues)[:300]}", "warn")
     else:
         db.log(f"Kịch bản xong: {s['title']}")
-        db.hurry("render", vid) if db.one("SELECT rush FROM videos WHERE id=?", vid)["rush"] else db.enqueue("render", vid)
+        film(vid)
 
 
 def apply_translation(main: dict, t: Translation) -> dict:
@@ -574,9 +574,69 @@ def about(s: dict) -> str:
     return s["description"] + ("\n\n" + "\n".join(s["sources"]) if s["sources"] else "")
 
 
+def film(vid, now=False):
+    """Queue what comes after the script: the comic while the owner has not seen it, then the video."""
+    v = db.one("SELECT * FROM videos WHERE id=?", vid)
+    kind = "comic" if comic.first(v) else "render"
+    db.hurry(kind, vid) if now or v["rush"] else db.enqueue(kind, vid)
+
+
+def job_comic(vid):
+    while True:
+        v = db.one("SELECT * FROM videos WHERE id=?", vid)
+        if not v or not v["script"] or v["status"] in ("published", "cancelled", "planned", "needs_script"):
+            return
+        s, lang = db.loads(v["script"])["main"], main_lang(channel(v["channel_id"]))
+        comic.draw(vid, s, v["format"], lang, v["project_id"], vid)
+        if db.run("UPDATE videos SET comic=CASE comic WHEN 'ok' THEN 'ok' ELSE 'wait' END WHERE id=? AND script=?", vid, v["script"]):
+            break  # kịch bản đổi trong lúc vẽ thì vẽ nốt phần đã đổi
+    comic.tidy(vid, s, v["format"], lang)
+    db.log(f"Vẽ xong truyện tranh của video #{vid}: {v['title']}" + (". Chờ bạn xem rồi mới dựng video" if comic.waits(db.one("SELECT * FROM videos WHERE id=?", vid)) else ""))
+
+
+def draw_comic(vid) -> str:
+    """The owner asks for the comic of a video, also one that is already filmed."""
+    v = db.one("SELECT * FROM videos WHERE id=?", vid)
+    if not v or not v["script"] or v["status"] in ("published", "cancelled"):
+        raise ValueError("Video chưa có kịch bản để vẽ" if v and v["status"] in ("planned", "needs_script") else "Video này không vẽ được nữa")
+    if v["status"] == "scripted" and busy(vid):
+        raise ValueError("Video đang được dựng, hãy đợi xong")
+    db.run("DELETE FROM jobs WHERE status='failed' AND kind='comic' AND ref=?", vid)
+    unity.last.update(error="", at=0.0)
+    db.hurry("comic", vid)
+    return f"Đang vẽ truyện tranh của video #{vid}"
+
+
+def film_comic(vid) -> str:
+    """The owner has seen the comic and wants the video. A video filmed before is filmed again, keeping its voices."""
+    with EDIT:
+        v = db.one("SELECT * FROM videos WHERE id=?", vid)
+        if not v or not v["script"] or v["status"] not in EDITABLE:
+            raise ValueError("Video này không dựng được nữa")
+        if busy(vid):
+            raise ValueError("Video đang được dựng hoặc đang đăng. Hãy thử lại sau vài phút")
+        s, lang = db.loads(v["script"])["main"], main_lang(channel(v["channel_id"]))
+        if db.one("SELECT 1 FROM jobs WHERE kind='comic' AND ref=? AND status IN('queued','running')", vid) or not all(comic.panels(vid, s, v["format"], lang)):
+            raise ValueError("Truyện tranh chưa vẽ xong, hãy đợi thêm một chút")
+        if v["status"] == "scripted" and v["comic"] == "ok":
+            raise ValueError("Video này đã được xếp để dựng")
+        for f in (db.DATA / "videos" / str(vid)).glob("*/s*.mkv"):
+            f.unlink(missing_ok=True)
+        db.run("DELETE FROM outputs WHERE video_id=?", vid)
+        db.run("DELETE FROM jobs WHERE status IN('queued','failed') AND kind IN('script','comic','render') AND ref=?", vid)
+        db.update("videos", vid, status="scripted", comic="ok", approved=0, error="", tries=0)
+        film(vid)
+    db.log(f"Chủ kênh đã xem truyện tranh của video #{vid}, bắt đầu dựng")
+    return f"Đã nhận, video #{vid} {soon(desk_of(v))}" if v["rush"] else f"Đã nhận, video #{vid} được xếp để dựng"
+
+
 def job_render(vid):
     v = db.one("SELECT * FROM videos WHERE id=?", vid)
     if not v or v["status"] not in ("scripted", "needs_translation"):
+        return
+    if v["status"] == "scripted" and comic.first(v):  # chủ kênh chưa xem truyện tranh thì không dựng
+        if v["comic"] != "wait":
+            film(vid)
         return
     own = channel(v["channel_id"])
     main = main_lang(own)
@@ -722,6 +782,9 @@ def todos() -> list[dict]:
         n = db.one("SELECT COUNT(*) n FROM videos WHERE status='ready' AND approved=0")["n"]
         if n:
             add(f"Duyệt {n} video chờ đăng", "video")
+    n = sum(comic.waits(v) for v in db.q("SELECT status,comic,demo FROM videos WHERE status='scripted'"))
+    if n:
+        add(f"Xem truyện tranh của {n} video để YouTool dựng phim", "video")
     n = db.one("SELECT COUNT(DISTINCT o.video_id) n FROM outputs o JOIN videos v ON v.id=o.video_id WHERE o.kind='dub' AND o.audio_path IS NOT NULL AND v.status='published' AND o.status='ready'")["n"]
     if n:
         add(f"Thêm file lồng tiếng cho {n} video trong YouTube Studio (YouTool chưa tự làm được bước này)", "video-")
@@ -812,6 +875,7 @@ def job_cleanup(_):
         root = db.DATA / "videos" / str(v["id"])
         if v["e"] and v["p"] and v["p"] < time.time() - 30 * 86400 and root.exists():
             shutil.rmtree(root)
+            comic.forget(v["id"])
         elif v["e"]:
             for f in root.glob("*/*.mkv"):
                 f.unlink()
@@ -851,14 +915,19 @@ def rush_video(vid) -> str:
         if activity._posting(vid):
             raise ValueError("Video này có thể đã đăng dở. Hãy mở video để kiểm tra trước, làm lại có thể bị đăng hai lần")
         again = v["script"] and (v["status"] == "failed" or db.one("SELECT 1 FROM outputs WHERE video_id=?", vid))  # chưa đạt kiểm duyệt thì viết mới
-        db.run("DELETE FROM jobs WHERE status='failed' AND kind IN('script','render') AND ref=?", vid)
+        db.run("DELETE FROM jobs WHERE status='failed' AND kind IN('script','comic','render') AND ref=?", vid)
         v["status"] = "scripted" if again else "planned"
         db.update("videos", vid, status=v["status"], error="", tries=0)
+    if comic.waits(v):
+        raise ValueError("Truyện tranh của video này đã xong. Hãy xem rồi bấm Dựng video")
     db.update("videos", vid, rush=time.time())
     unity.last.update(error="", at=0.0)  # chủ kênh bảo làm ngay thì mở Unity thử thật, không nhắc lại lỗi cũ
     if v["status"] in ("planned", "needs_script") and acting.style(d.project) == "story_wait":
         return f"Video #{vid} được xếp lên đầu, bắt đầu ngay khi AI nhận ra nhân vật 3D của dự án"
-    db.hurry("script" if v["status"] in ("planned", "needs_script") else "render", vid)
+    if v["status"] in ("planned", "needs_script"):
+        db.hurry("script", vid)
+    else:
+        film(vid, True)
     for j in db.q("SELECT id FROM jobs WHERE status='running' AND kind IN('folder_scan','folder_look')"):  # việc đọc nền nhường chỗ
         if j["id"] in activity.live:
             activity.live[j["id"]]["stop"] = True
@@ -871,13 +940,13 @@ def resume_video(vid) -> str:
     if not v or v["status"] not in ("held", "failed", "ready"):
         raise ValueError("Video này không ở trạng thái chờ duyệt")
     outs = db.q("SELECT id FROM outputs WHERE video_id=?", vid)
-    db.run("DELETE FROM jobs WHERE status='failed' AND ((kind IN('script','render') AND ref=?) OR (kind='publish' AND ref IN(SELECT id FROM outputs WHERE video_id=?)))", vid, vid)
+    db.run("DELETE FROM jobs WHERE status='failed' AND ((kind IN('script','comic','render') AND ref=?) OR (kind='publish' AND ref IN(SELECT id FROM outputs WHERE video_id=?)))", vid, vid)
     db.run("UPDATE outputs SET upload_url=NULL WHERE video_id=? AND youtube_id IS NULL AND upload_url LIKE 'studio:%'", vid)  # chủ kênh đã xem bản nháp
     status = "ready" if outs else "scripted" if v["script"] else "planned"
     seen = bool(outs) and v["status"] != "failed"  # bấm Thử lại khi chưa có phim để xem thì không phải là duyệt đăng
     db.update("videos", vid, status=status, approved=1 if seen else v["approved"], error="", tries=0)
     if status != "ready":
-        db.enqueue("render" if status == "scripted" else "script", vid)
+        film(vid) if status == "scripted" else db.enqueue("script", vid)
     return status
 
 
@@ -945,7 +1014,7 @@ def edit_video(vid, lang: str, new: dict) -> bool:
             if lang == main:
                 kw["title"] = s["title"]
             if drawn:
-                kw.update(status="scripted", approved=0, error="")
+                kw.update(status="scripted", approved=0, error="", comic=v["comic"] if v["comic"] == "ok" else "")
             db.update("videos", vid, **kw)
             db.run("UPDATE outputs SET title=?,description=?,tags=? WHERE video_id=? AND language=?", s["title"], about(s), json.dumps(s["tags"], ensure_ascii=False), vid, lang)
             for i, f in enumerate(drafts, 1):
@@ -967,8 +1036,8 @@ def edit_video(vid, lang: str, new: dict) -> bool:
             c.execute("ROLLBACK")
             raise
     if drawn:
-        db.log(f"Chủ kênh sửa {len(drawn)} cảnh của video #{vid}, đang dựng lại")
-        db.enqueue("render", vid)
+        db.log(f"Chủ kênh sửa {len(drawn)} cảnh của video #{vid}, đang làm lại")
+        film(vid)
     return bool(drawn)
 
 
@@ -995,7 +1064,7 @@ def rewrite(vid, want: str) -> str:
         if not r.ok:
             raise ValueError("Bản sửa chưa đạt kiểm duyệt nên chưa áp dụng: " + "; ".join(r.issues)[:250])
         replace_script(vid, s, r, v["script"])
-        return f"Đã sửa truyện của video #{vid}, đang dựng lại"
+        return f"Đã sửa truyện của video #{vid}, {redo(vid)}"
     s = normalize(ai.ask(Script, rules(p), script_prompt(v) + f"\nĐây là kịch bản hiện có. Sửa theo yêu cầu của chủ kênh: {want}\n"
                          "Yêu cầu về độ dài của chủ kênh được ưu tiên. Giữ nguyên từng chữ những cảnh không bị yêu cầu đổi.\n" + data(old), "sửa kịch bản").model_dump(), v["project_id"])
     r = review(v, s)
@@ -1004,9 +1073,13 @@ def rewrite(vid, want: str) -> str:
     fixed = ("visual", "objects", "video_prompt")
     if s["sources"] == old["sources"] and len(s["scenes"]) == len(old["scenes"]) and all(a[k] == b[k] for a, b in zip(s["scenes"], old["scenes"]) for k in fixed):
         again = edit_video(vid, "", s)
-        return f"Đã sửa kịch bản video #{vid}" + (", đang dựng lại cảnh đã đổi" if again else "")
+        return f"Đã sửa kịch bản video #{vid}" + ((f", {redo(vid)}" if comic.first(db.one("SELECT * FROM videos WHERE id=?", vid)) else ", đang dựng lại cảnh đã đổi") if again else "")
     replace_script(vid, s, r, v["script"])
-    return f"Đã viết lại kịch bản video #{vid}, đang dựng lại"
+    return f"Đã viết lại kịch bản video #{vid}, {redo(vid)}"
+
+
+def redo(vid) -> str:
+    return "đang vẽ lại truyện tranh để bạn xem" if comic.first(db.one("SELECT * FROM videos WHERE id=?", vid)) else "đang dựng lại"
 
 
 def restage(vid):
@@ -1020,8 +1093,9 @@ def restage(vid):
     with EDIT:
         if busy(vid):
             raise ValueError("Video đang được dựng hoặc đang đăng. Hãy thử lại sau vài phút")
-        db.run("DELETE FROM jobs WHERE kind IN('script','render') AND ref=? AND status IN('queued','failed')", vid)
-        db.update("videos", vid, status="planned", script=None, qa=None, error="", approved=0)
+        db.run("DELETE FROM jobs WHERE kind IN('script','comic','render') AND ref=? AND status IN('queued','failed')", vid)
+        db.update("videos", vid, status="planned", script=None, qa=None, error="", approved=0, comic="")
+        comic.forget(vid)
         db.run("DELETE FROM outputs WHERE video_id=?", vid)
         shutil.rmtree(db.DATA / "videos" / str(vid), ignore_errors=True)
         db.enqueue("script", vid)
@@ -1035,7 +1109,7 @@ def replace_script(vid, s: dict, r: Review | None, was: str | None):
             raise ValueError("Video đang được dựng hoặc đang đăng, chưa sửa được")
         if db.one("SELECT script FROM videos WHERE id=?", vid)["script"] != was:
             raise ValueError("Kịch bản vừa thay đổi ở nơi khác, hãy thử lại")
-        db.update("videos", vid, status="scripted", approved=0)  # từ đây việc đăng không lấy bản cũ nữa
+        db.update("videos", vid, status="scripted", approved=0, comic="")  # từ đây việc đăng không lấy bản cũ nữa
         db.run("DELETE FROM outputs WHERE video_id=?", vid)
         shutil.rmtree(db.DATA / "videos" / str(vid), ignore_errors=True)
         save_script(vid, s, r)
@@ -1063,8 +1137,9 @@ def set_time(vid, text: str):
 def cancel_video(vid):
     if not db.run("UPDATE videos SET status='cancelled' WHERE id=? AND status NOT IN('published','cancelled')", vid):
         raise ValueError("Không hủy được video đã đăng")
+    comic.forget(vid)
     if db.one("SELECT 1 FROM outputs WHERE video_id=? AND youtube_id IS NOT NULL", vid) is None:
-        db.run("DELETE FROM jobs WHERE status IN('queued','failed') AND ((kind IN('script','render') AND ref=?) OR (kind='publish' AND ref IN(SELECT id FROM outputs WHERE video_id=?)))", vid, vid)
+        db.run("DELETE FROM jobs WHERE status IN('queued','failed') AND ((kind IN('script','comic','render') AND ref=?) OR (kind='publish' AND ref IN(SELECT id FROM outputs WHERE video_id=?)))", vid, vid)
 
 
 # ---- vòng lặp 24/7 --------------------------------------------------------
@@ -1130,6 +1205,9 @@ def plan(ch, provider, now):
 
     if proj(ch):
         phases.advance(ch, provider)
+    for v in db.q(f"SELECT * FROM videos WHERE status='scripted' AND demo=0 AND {mine(ch)} AND NOT EXISTS(SELECT 1 FROM jobs WHERE kind IN('comic','render') AND ref=videos.id AND status!='done')"):
+        if not comic.waits(v):  # ví dụ chủ kênh vừa tắt việc xem truyện tranh trước
+            film(v["id"])
     waiting = db.one("SELECT COUNT(*) n FROM videos WHERE status IN('ready','scripted') AND demo=0 AND " + mine(ch))["n"]
     limit = activity.KEEP if ch else 2  # chưa có kênh thì không tiêu tiền dựng thêm
     if provider == "demo":
@@ -1143,7 +1221,7 @@ def plan(ch, provider, now):
             if not db.one("SELECT 1 FROM jobs WHERE kind='script' AND ref=? AND status IN('queued','running')", v["id"]):
                 db.hurry("script", v["id"])
         # dự án đang rảnh mà còn việc thì làm tiếp, không đợi tới gần ngày đăng
-        if proj(ch) and provider != "mcp" and waiting < limit and not db.one(f"SELECT 1 FROM jobs WHERE kind IN('script','render') AND status IN('queued','running') AND ref IN(SELECT id FROM videos WHERE {mine(ch)})"):
+        if proj(ch) and provider != "mcp" and waiting < limit and not db.one(f"SELECT 1 FROM jobs WHERE kind IN('script','comic','render') AND status IN('queued','running') AND ref IN(SELECT id FROM videos WHERE {mine(ch)})"):
             if v := db.one(f"SELECT id FROM videos WHERE demo=0 AND status='planned' AND {mine(ch)} ORDER BY publish_at,id LIMIT 1"):
                 db.enqueue("script", v["id"])
 
@@ -1168,9 +1246,9 @@ def post(ch, now):
 
 
 def claim(render: bool) -> dict | None:
-    op = "=" if render else "!="
+    op = "IN" if render else "NOT IN"
     off = activity.halted()  # dự án tạm dừng thì việc của nó nằm chờ
-    for j in db.q(f"SELECT id,kind,ref FROM jobs WHERE status='queued' AND run_at<=? AND kind{op}'render' ORDER BY run_at", time.time()):
+    for j in db.q(f"SELECT id,kind,ref FROM jobs WHERE status='queued' AND run_at<=? AND kind {op}('comic','render') ORDER BY run_at", time.time()):
         if off and activity.project_of(j["kind"], j["ref"]) in off:
             continue
         r = db.conn().execute("UPDATE jobs SET status='running', updated=? WHERE id=? AND status='queued' RETURNING *", (time.time(), j["id"])).fetchall()
@@ -1218,7 +1296,7 @@ def execute(j):
             db.log(f"Việc '{j['kind']}' #{j['ref'] or ''} lỗi, sẽ thử lại: {msg}", "warn")
         else:
             db.run("UPDATE jobs SET status='failed', error=?, updated=? WHERE id=?", msg[:500], now(), j["id"])
-            if j["kind"] in ("script", "render"):
+            if j["kind"] in ("script", "comic", "render"):
                 db.update("videos", j["ref"], status="failed", error=msg[:500])
             elif j["kind"] == "project_step":
                 db.run("UPDATE steps SET status='failed', result=? WHERE id=? AND status='running'", msg[:300], j["ref"])

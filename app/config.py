@@ -23,7 +23,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULTS = {
     # vận hành
     "paused": True, "timezone": "Asia/Ho_Chi_Minh", "report_hour": 8, "publish_hour": 19,
-    "videos_per_week": 3, "require_approval": False, "privacy": "public",
+    "videos_per_week": 3, "require_approval": False, "comic_first": True, "privacy": "public",
     "languages": ["vi"], "report_language": "vi", "niche": "", "forbidden": "",
     # bộ não
     "ai_backup": "", "ai_provider": "none",  # mỗi cách kết nối giữ cấu hình riêng, đổi qua lại không mất

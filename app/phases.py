@@ -3,7 +3,7 @@ import json
 import threading
 import time
 
-from . import acting, activity, ai, config, db, engine
+from . import acting, activity, ai, comic, config, db, engine
 from .schemas import Knowledge, Plan
 
 LOCK = threading.RLock()
@@ -293,27 +293,30 @@ def public(pid) -> list[dict]:
     out = db.q("SELECT id,name,goal,status FROM phases WHERE project_id=? AND status!='dropped' ORDER BY position", pid)
     for f in out:
         f["steps"] = []
-        for s in db.q("""SELECT s.id,s.kind,s.title,s.detail,s.format,s.status,s.video_id,s.result,s.tries,MAX(s.rush,COALESCE(v.rush,0)) rush,v.id vid,v.status vs,v.tries vn,v.title vt,v.publish_at at,v.approved,
+        for s in db.q("""SELECT s.id,s.kind,s.title,s.detail,s.format,s.status,s.video_id,s.result,s.tries,MAX(s.rush,COALESCE(v.rush,0)) rush,v.id vid,v.status vs,v.tries vn,v.title vt,v.publish_at at,v.approved,v.comic,v.demo,
                 (SELECT published FROM outputs WHERE video_id=v.id AND kind='main') posted FROM steps s LEFT JOIN videos v ON v.id=s.video_id
                 WHERE s.phase_id=? AND s.status!='dropped' ORDER BY s.position""", f["id"]):
-            busy = ("project_step", s["id"]) in live or any((k, s["video_id"]) in live for k in ("script", "render")) and s["kind"] == "video"
+            busy = ("project_step", s["id"]) in live or any((k, s["video_id"]) in live for k in ("script", "comic", "render")) and s["kind"] == "video"
             if s["kind"] == "video" and s["vs"]:
-                s["now"] = "Đang viết kịch bản" if ("script", s["video_id"]) in live else "Đang dựng" if ("render", s["video_id"]) in live else NOW.get(s["vs"], s["vs"])
+                s["now"] = "Đang viết kịch bản" if ("script", s["video_id"]) in live else "Đang vẽ truyện tranh" if ("comic", s["video_id"]) in live else "Đang dựng" if ("render", s["video_id"]) in live else NOW.get(s["vs"], s["vs"])
                 if s["vs"] == "ready" and config.get("require_approval") and not s["approved"]:
                     s["now"] = "Chờ bạn duyệt"
+                see = comic.waits({"status": s["vs"], "comic": s["comic"], "demo": s["demo"]}) and not busy
+                if see:
+                    s["now"] = "Chờ bạn xem truyện tranh"
                 s["title"] = s["vt"] or s["title"]
             else:
                 s["now"] = "Đang làm" if busy else {"running": "Chờ tới lượt", "failed": "Bị lỗi, sẽ tự thử lại" if s["tries"] < activity.TRIES else "Không làm được, đã bỏ qua", "done": s["result"], "todo": ""}[s["status"]]
-            s["busy"] = busy
-            s["can_rush"] = s["status"] != "done" and not busy and not s["rush"] and (s["kind"] == "ai" or s["vs"] in (None, *engine.AHEAD))
-            s["rush"] = bool(s["rush"]) and s["status"] != "done" and (s["kind"] == "ai" or s["vs"] in engine.AHEAD)
+            s["busy"], see = busy, s["now"] == "Chờ bạn xem truyện tranh"
+            s["can_rush"] = not see and s["status"] != "done" and not busy and not s["rush"] and (s["kind"] == "ai" or s["vs"] in (None, *engine.AHEAD))
+            s["rush"] = bool(s["rush"]) and not see and s["status"] != "done" and (s["kind"] == "ai" or s["vs"] in engine.AHEAD)
             if s["rush"] and not busy and s["now"] in ("Chờ tới lượt", "Đã lên lịch", "Chờ dựng"):
                 s["now"] = "Làm ngay, chờ bắt đầu"
             broken = s["vs"] in ("held", "failed")
             if broken and not activity.spent({"id": s["vid"], "status": s["vs"], "tries": s["vn"]}):
                 s["now"], broken = "Bị lỗi, sẽ tự thử lại", False
-            s["you"] = s["now"] == "Chờ bạn duyệt" or broken
-            for k in ("vs", "vt", "approved", "vid", "vn", "tries"):
+            s["you"] = s["now"] == "Chờ bạn duyệt" or see or broken
+            for k in ("vs", "vt", "approved", "vid", "vn", "tries", "comic", "demo"):
                 del s[k]
             f["steps"].append(s)
     return out

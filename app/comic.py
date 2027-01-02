@@ -1,0 +1,226 @@
+"""The whole video as a comic, drawn from the script before anything is voiced or filmed, so the owner sees the story first.
+Scenes acted by 3D characters are photographed in Unity, one still each; the others show what their card or picture will look like."""
+import hashlib
+import json
+import math
+import re
+import shutil
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+
+from . import acting, activity, config, db, media, unity
+
+LOOK = 1  # tăng số này khi đổi cách vẽ, để khung cũ được vẽ lại
+BATCH = 30  # số khung mỗi lần mở Unity: đủ nhiều cho nhanh, đủ ít để thấy dần và dừng được
+SIZE = {"short": (720, 1280), "long": (1280, 720)}
+
+
+def folder(vid) -> Path:
+    return db.DATA / "comics" / str(vid)
+
+
+def names(script: dict, fmt: str, lang: str) -> list[str]:
+    """One file name per scene. The same scene keeps its name, so only changed ones are drawn again."""
+    return [hashlib.sha256(json.dumps([LOOK, fmt, lang, sc], sort_keys=True).encode()).hexdigest()[:24] for sc in script["scenes"]]
+
+
+def panels(vid, script, fmt, lang) -> list[str]:
+    d = folder(vid)
+    return [n if (d / f"{n}.jpg").exists() else "" for n in names(script, fmt, lang)]
+
+
+def file(vid, name) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{24}", name):
+        raise ValueError("Không có khung này")
+    return folder(vid) / f"{name}.jpg"
+
+
+def seconds(text: str) -> float:
+    return max(1.8, len(text) / 15)
+
+
+def draw(vid, script, fmt, lang, pid, seed=0):
+    size, d = SIZE["short" if fmt == "short" else "long"], folder(vid)
+    d.mkdir(parents=True, exist_ok=True)
+    todo = {n: i for i, n in enumerate(names(script, fmt, lang)) if not (d / f"{n}.jpg").exists()}
+    plain = [(n, i) for n, i in todo.items() if script["scenes"][i]["visual"] != "act"]
+    if plain:
+        real, pal = media.pick_assets({"scenes": [script["scenes"][i] for _, i in plain]}, pid)["scenes"], media.PALETTES[seed % len(media.PALETTES)]
+        for (n, i), sc in zip(plain, real):
+            activity.say(f"Vẽ khung {i + 1}/{len(script['scenes'])}")
+            _save(_card(sc, size, lang, pal, d), d / f"{n}.jpg")
+    acts = [(n, i) for n, i in todo.items() if script["scenes"][i]["visual"] == "act"]
+    for at in range(0, len(acts), BATCH):
+        part = acts[at:at + BATCH]
+        activity.say(f"Vẽ khung {at + 1}-{at + len(part)}/{len(acts)}" if len(acts) > 1 else "Vẽ khung")
+        scenes = [script["scenes"][i] for _, i in part]
+        specs = media.act_shots({"scenes": scenes}, [(seconds(s["narration"]), []) for s in scenes], size, pid, d / "khong", lang)
+        shots = {n: _still(specs[k]) for k, (n, _) in enumerate(part)}
+        try:
+            media.unity_stills({d / f"{n}.part.jpg": s for n, s in shots.items()})
+        finally:  # khung đã chụp được thì giữ lại dù khung sau hỏng
+            for (n, _), sc in zip(part, scenes):
+                raw = d / f"{n}.part.jpg"
+                if raw.exists():
+                    with Image.open(raw) as im:
+                        _save(_talk(ink(im.convert("RGB")), sc, shots[n], lang), d / f"{n}.jpg")
+                    raw.unlink()
+
+
+def tidy(vid, script, fmt, lang):
+    keep = {f"{n}.jpg" for n in names(script, fmt, lang)}
+    for f in folder(vid).glob("*.jpg"):
+        if f.name not in keep:
+            f.unlink(missing_ok=True)
+
+
+def forget(vid):
+    shutil.rmtree(folder(vid), ignore_errors=True)
+
+
+def _save(im, out: Path):
+    tmp = out.with_suffix(".tmp")
+    im.convert("RGB").save(tmp, format="JPEG", quality=86)
+    tmp.replace(out)
+
+
+def _still(spec: dict) -> dict:
+    """The one frame that tells the scene best: everyone has arrived and is in the middle of a gesture."""
+    f, n = int(spec["frames"] * .62), len(acting.CHANNELS)
+    return {**spec, "frames": 1, "camera": spec["camera"][f * 7:f * 7 + 7], "actors": [{**a, "f": a["f"][f * n:f * n + n]} for a in spec["actors"]]}
+
+
+# ---- nét vẽ ------------------------------------------------------------------------
+def ink(im: Image.Image) -> Image.Image:
+    """Flat colours, dark outlines and dots in the shade."""
+    U = min(im.size) / 720
+    flat = im.filter(ImageFilter.MedianFilter(5))
+    flat = ImageEnhance.Color(ImageEnhance.Contrast(Image.blend(flat, ImageOps.posterize(flat, 3), .2)).enhance(1.1)).enhance(1.25)
+    grey = im.convert("L")
+    line = ImageChops.subtract(grey.filter(ImageFilter.GaussianBlur(3.2 * U)), grey.filter(ImageFilter.GaussianBlur(.9 * U)))  # chỗ tối hơn xung quanh là nét
+    line = line.point(lambda v: 255 - min(255, max(0, v - 7) * 16)).filter(ImageFilter.GaussianBlur(.5))
+    step = max(4, round(7 * U))
+    dot = Image.new("L", (step * 4, step * 4), 255)
+    ImageDraw.Draw(dot).ellipse((step * .8, step * .8, step * 3.2, step * 3.2), fill=200)
+    dot, dots = dot.resize((step, step), Image.LANCZOS), Image.new("L", im.size, 255)
+    row = Image.new("L", (im.width, step), 255)
+    for x in range(0, im.width, step):
+        row.paste(dot, (x, 0))
+    for y in range(0, im.height, step):
+        dots.paste(row, (0, y))
+    shade = grey.filter(ImageFilter.GaussianBlur(4 * U)).point(lambda v: min(255, max(0, 130 - v) * 5))
+    dots = Image.composite(dots, Image.new("L", im.size, 255), shade)
+    return ImageChops.multiply(flat, Image.merge("RGB", [ImageChops.multiply(line, dots)] * 3))
+
+
+def _talk(im, sc, spec, lang) -> Image.Image:
+    """Put the words on the picture: a bubble pointing at whoever speaks, or a caption box for the narrator, off every face."""
+    W, H = im.size
+    U, tall = min(W, H) / 720, H > W
+    faces, mouth = [], None
+    for who, a in zip(sc["act"]["cast"], spec["actors"]):
+        x, y, z = a["f"][:3]
+        h, p = a["height"], (x - a["neckX"] * a["height"] * .7, y, z)
+        b = acting._seen(spec["camera"], p, max(a["head"], .12) * h, a["neck"] * h, h, tall)
+        if not b or b[1] < -1 or b[0] > 1:
+            continue
+        box = ((b[0] + 1) / 2 * W, (1 - b[3]) / 2 * H, (b[1] + 1) / 2 * W, (1 - b[2]) / 2 * H)
+        faces.append(box)
+        if who["name"] == sc["act"]["speaker"]:
+            mouth = ((box[0] + box[2]) / 2, box[1] + (box[3] - box[1]) * .68, (box[2] - box[0]) / 2)
+    says, text = sc["act"]["speaker"], sc["narration"].strip()
+    fs = int((33 if len(text) < 130 else 28 if len(text) < 220 else 24) * U)
+    wide = W * (.8 if tall else .34 if len(text) < 90 else .44)
+    lines = media.wrap(text, lang, fs, wide)
+    pad, lh, label = 20 * U, fs * 1.3, fs * .74
+    w = max([media.width(x, lang, fs) for x in lines] + ([media.width(says, lang, int(label))] if says else [])) + 2 * pad
+    h = lh * len(lines) + 1.5 * pad + (label * 1.35 if says else 0)
+    m = 16 * U
+    def bad(c):
+        box = (c[0], c[1], c[0] + w, c[1] + h)
+        hit = sum(max(0, min(box[2], f[2]) - max(box[0], f[0])) * max(0, min(box[3], f[3]) - max(box[1], f[1])) / max(1, (f[2] - f[0]) * (f[3] - f[1])) for f in faces)
+        far = math.hypot((c[0] + w / 2 - mouth[0]) / W, (c[1] + h / 2 - mouth[1]) / H) if mouth else c[0] / W * .1 + c[1] / H * .2
+        return hit * 5 + far + (c[0] < 70 * U and box[3] > H - 60 * U)  # góc dưới bên trái là số khung
+    x, y = min(((x, y) for x in (m, (W - w) / 2, W - m - w, W * .25 - w / 2, W * .75 - w / 2) if x >= 0 and x + w <= W or x == m for y in (m, H * .3, H - m - h)), key=bad)
+    d, line, black = ImageDraw.Draw(im), 4 * U, (22, 20, 28)
+    if says:
+        r = min(h / 2, 34 * U)
+        shape = lambda g: (x - g, y - g, x + w + g, y + h + g)
+        tail = None
+        if mouth:
+            cx, cy = min(max(mouth[0], x + r + 14 * U), x + w - r - 14 * U), min(max(mouth[1], y + r), y + h - r)
+            inside = x < mouth[0] < x + w and y < mouth[1] < y + h
+            dx, dy = mouth[0] - cx, mouth[1] - cy
+            far = math.hypot(dx, dy) or 1
+            k = max(0, far - mouth[2] * .75) / far  # dừng ngay trước mặt
+            s = 15 * U
+            tail = None if inside else [(cx - dy / far * s, cy + dx / far * s), (cx + dy / far * s, cy - dx / far * s), (cx + dx * k, cy + dy * k)]
+        if tail:
+            d.polygon(tail, fill=black)
+            d.line([*tail, tail[0]], fill=black, width=int(line * 2), joint="curve")
+        d.rounded_rectangle(shape(line), r + line, fill=black)
+        d.rounded_rectangle(shape(0), r, fill=(255, 255, 255))
+        if tail:
+            d.polygon(tail, fill=(255, 255, 255))
+    else:
+        d.rectangle((x - line, y - line, x + w + line, y + h + line), fill=black)
+        d.rectangle((x, y, x + w, y + h), fill=(255, 241, 190))
+    ty = y + pad * .75
+    if says:
+        ty += label
+        media.put(d, x + pad, ty, says, lang, int(label), (176, 48, 92), "left")
+        ty += label * .35
+    for i, ln in enumerate(lines):
+        media.put(d, x + w / 2 if says else x + pad, ty + fs + i * lh, ln, lang, fs, black, "center" if says else "left")
+    return im
+
+
+WILL = {"ai_image": "Ảnh AI sẽ vẽ", "ai_video": "Clip AI sẽ quay", "blender": "Cảnh 3D", "model3d": "Mô hình 3D", "asset": "Tư liệu"}
+
+
+def _card(sc, size, lang, pal, work: Path) -> Image.Image:
+    """A scene without characters: its card or picture, with the words in a strip below."""
+    (W, H), kind = size, sc["visual"]
+    dark, mid = (media.rgb(c)[:3] for c in pal[:2])
+    im, pic = Image.composite(Image.new("RGB", size, mid), Image.new("RGB", size, dark), Image.linear_gradient("L").resize(size)), None
+    if sc.get("asset"):
+        a, tmp = sc["asset"], work / "tu-lieu.png"
+        try:
+            src = db.DATA / a["file"]
+            if a["kind"] == "clip":
+                media.ff("-ss", sc.get("start", 0), "-i", src, "-frames:v", 1, tmp)
+                src = tmp
+            with Image.open(src) as got:
+                pic = ink(media._cover(got.convert("RGB"), (0, 0, W, H)))
+        except (media.RenderError, OSError) as e:
+            db.log(f"Không đọc được tư liệu để vẽ khung truyện: {e}", "warn")
+        finally:
+            tmp.unlink(missing_ok=True)
+    shown = {**sc, "visual": kind if kind in ("title", "points", "stat", "bars", "quote") else "title", "logo": None}
+    n = max(len(sc["points"]), len(sc["bars"]), 1)
+    im = (pic or im).convert("RGBA")
+    im.alpha_composite(media.draw(shown, (1, (1,) * n, -1), [], size, lang, pal, bool(pic)))
+    U = min(size) / 720
+    fs, pad = int(30 * U), 22 * U
+    rows = [(ln, (22, 20, 28)) for ln in media.wrap(sc["narration"].strip(), lang, fs, W - 2 * pad)]
+    if kind in WILL:
+        what = ", ".join(str(o.get("name") or o.get("shape") or "") for o in sc["objects"]).strip(", ") if kind == "blender" else "" if sc.get("asset") else sc["video_prompt"]
+        rows += [(ln, (110, 92, 40)) for ln in media.wrap(f"{WILL[kind]}{': ' + what[:160] if what else ''}", "vi", fs, W - 2 * pad)[:2]]
+    out = Image.new("RGB", (W, int(H + 1.4 * pad + len(rows) * fs * 1.32)), (255, 241, 190))
+    out.paste(im.convert("RGB"), (0, 0))
+    d = ImageDraw.Draw(out)
+    d.line((0, H, W, H), fill=(22, 20, 28), width=int(5 * U))
+    for i, (ln, color) in enumerate(rows):
+        media.put(d, pad, H + pad * .7 + fs + i * fs * 1.32, ln, lang, fs, color, "left")
+    return out
+
+
+# ---- chờ chủ kênh xem ----------------------------------------------------------------
+def first(v) -> bool:
+    """Does this video still need its comic looked at before it may be filmed?"""
+    return bool(config.get("comic_first")) and not v["demo"] and v["comic"] != "ok"
+
+
+def waits(v) -> bool:
+    return v["status"] == "scripted" and v["comic"] == "wait" and first(v)

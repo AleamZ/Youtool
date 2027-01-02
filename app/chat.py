@@ -19,6 +19,8 @@ HELP = {
     "video_read": "đọc kịch bản và chi tiết: id",
     "video_rewrite": "sửa kịch bản: id, text = yêu cầu sửa, ghi đủ ý của chủ kênh kể cả độ dài theo phút. Video chưa có kịch bản thì bắt đầu viết ngay theo yêu cầu này",
     "rush": "làm ngay, trước mọi việc khác và không đợi gần ngày đăng; giờ đăng giữ nguyên: key = video hoặc step, id = số video hoặc số bước",
+    "comic_draw": "vẽ truyện tranh xem trước cho video đã có kịch bản: id. Video mới tự có truyện tranh, không cần gọi",
+    "comic_ok": "chủ kênh đã xem truyện tranh và nói rõ là đồng ý dựng video: id. Muốn sửa truyện thì dùng video_rewrite",
     "video_title": "đổi tiêu đề: id, title",
     "video_time": "đổi giờ đăng: id, value = YYYY-MM-DDTHH:MM theo giờ địa phương",
     "video_approve": "duyệt video để đăng theo giờ đã đặt: id",
@@ -43,14 +45,14 @@ HELP = {
     "report": "viết báo cáo ngay", "stats": "lấy số liệu mới ngay",
     "pause": "tạm dừng mọi việc", "start": "chạy tiếp",
 }
-NAMES = {"project_add": "Tạo dự án", "video_add": "Thêm video", "video_read": "Đọc video", "video_rewrite": "Sửa kịch bản", "video_title": "Đổi tiêu đề", "rush": "Làm ngay", "video_time": "Đổi giờ đăng",
+NAMES = {"project_add": "Tạo dự án", "video_add": "Thêm video", "video_read": "Đọc video", "video_rewrite": "Sửa kịch bản", "video_title": "Đổi tiêu đề", "rush": "Làm ngay", "comic_draw": "Vẽ truyện tranh", "comic_ok": "Dựng video theo truyện tranh", "video_time": "Đổi giờ đăng",
          "video_approve": "Duyệt đăng video", "video_cancel": "Hủy video", "goal_add": "Thêm mục tiêu", "goal_close": "Kết thúc mục tiêu", "setting": "Đổi cài đặt",
          "strategy": "Lập lại chiến lược", "plan": "Lập kế hoạch", "phase_add": "Thêm phase", "phase_start": "Chạy phase", "phase_drop": "Bỏ phase", "step_add": "Thêm bước",
          "step_drop": "Bỏ bước", "note_save": "Ghi kiến thức", "look_up": "Xem thông tin dự án", "file_find": "Tìm trong máy", "file_read": "Đọc file", "attach_read": "Đọc tệp", "attach_save": "Lưu tệp vào dự án", "folder_add": "Cho AI đọc thư mục", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
 
 
 class Action(M):
-    do: Literal["project_add", "video_add", "video_read", "video_rewrite", "video_title", "rush", "video_time", "video_approve", "video_cancel", "goal_add", "goal_close", "setting",
+    do: Literal["project_add", "video_add", "video_read", "video_rewrite", "video_title", "rush", "comic_draw", "comic_ok", "video_time", "video_approve", "video_cancel", "goal_add", "goal_close", "setting",
                 "strategy", "plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_drop", "note_save", "look_up", "file_find", "file_read", "attach_read", "attach_save", "folder_add", "report", "stats", "pause", "start"]
     id: int = Field(description="Số của video, mục tiêu, dự án, phase, bước hoặc ghi chú, tùy việc; 0 nếu không dùng")
     title: str = Field(description="'' nếu không dùng")
@@ -120,7 +122,7 @@ def label(a: dict) -> str:
     if a["do"] == "rush" and a["key"].strip().lower() == "step":
         s = db.one("SELECT title t FROM steps WHERE id=?", a["id"])
         return f"{NAMES['rush']}: {s['t'] if s else a['id']}"[:150]
-    v = a["id"] and (a["do"].startswith("video_") or a["do"] == "rush") and a["do"] != "video_add" and db.one("SELECT title FROM videos WHERE id=?", a["id"])
+    v = a["id"] and (a["do"].startswith(("video_", "comic_")) or a["do"] == "rush") and a["do"] != "video_add" and db.one("SELECT title FROM videos WHERE id=?", a["id"])
     if a["do"] in ("phase_start", "phase_drop", "step_drop"):
         r = db.one(f"SELECT {'name' if a['do'].startswith('phase') else 'title'} t FROM {a['do'].split('_')[0]}s WHERE id=?", a["id"])
         return f"{NAMES[a['do']]}: {r['t'] if r else a['id']}"[:150]
@@ -146,6 +148,9 @@ def perform(a: dict, ch, where="0") -> str:
         v = _mine("videos", n, ch)
     if do == "look_up":
         return recall.look(ch, a["key"], n, a["text"] or a["title"], int(a["value"]) if a["value"].strip().isdigit() else 0)
+    if do in ("comic_draw", "comic_ok"):
+        _mine("videos", n, ch)
+        return engine.draw_comic(n) if do == "comic_draw" else engine.film_comic(n)
     if do == "rush":
         if a["key"].strip().lower() == "step":
             s = db.one("SELECT project_id p FROM steps WHERE id=?", n)
@@ -251,7 +256,7 @@ def _context(ch, ask="") -> dict:
     return {"bay_gio": f"{datetime.now(config.tz()):%Y-%m-%d %H:%M}, ngày thứ {datetime.now(config.tz()).isoweekday()} trong tuần (1 là thứ Hai)", **recall.trim(mcp_server.get_status(cid, pid), pid, ask),
             "muc_tieu": [{k: g[k] for k in ("id", "text", "metric", "target", "current", "deadline", "project_id")} for g in engine.goals(scope)],
             "lich": [{**v, "publish_at": v["publish_at"] and datetime.fromtimestamp(v["publish_at"], config.tz()).strftime("%Y-%m-%d %H:%M")} for v in
-                     db.q(f"SELECT id,title,status,approved,publish_at,project_id FROM videos WHERE status!='cancelled' AND {engine.mine(scope)} ORDER BY id DESC LIMIT 40")],
+                     db.q(f"SELECT id,title,status,comic truyen_tranh,approved,publish_at,project_id FROM videos WHERE status!='cancelled' AND {engine.mine(scope)} ORDER BY id DESC LIMIT 40")],
             "cai_dat": {k: engine.cfg(ch, k) for k in sorted(SETTINGS)}}
 
 

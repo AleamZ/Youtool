@@ -258,8 +258,10 @@ def act_shots(script, clips, size, pid, work: Path, lang="") -> dict:
             raise RenderError(str(e)) from None
     local.glbs(pid or 0, [(n, True) for n in rigs] + [(n, False) for _, act in todo for n in [x["model"] for x in act["place"]["pieces"] + (act.get("things") or [])] + act["place"]["scatter"]])
     for i, act in todo:
-        secs = voice.duration(clips[i][0]) + .35 + act["pause"]
-        p = acting.perform(act, rigs, secs, tall, voice.lips(clips[i][0], clips[i][1], acting.FILM) if act.get("speaker") else (), lang == "ar")
+        said, marks = clips[i]
+        guess = isinstance(said, float)  # chưa đọc thành tiếng thì đoán theo độ dài câu, miệng để mở
+        secs = (said if guess else voice.duration(said)) + .35 + act["pause"]
+        p = acting.perform(act, rigs, secs, tall, () if not act.get("speaker") else [(.5, .2, 1.0)] * int(said * acting.FILM) if guess else voice.lips(said, marks, acting.FILM), lang == "ar")
         actors = []
         for a, f in zip(act["cast"], p["cast"]):
             g = rigs[a["model"]]
@@ -303,6 +305,19 @@ def unity_clips(specs: list[dict]) -> None:
         shutil.rmtree(work, ignore_errors=True)
     if broken:
         raise broken
+
+
+def unity_stills(shots: dict[Path, dict]) -> None:
+    """One picture per shot, for the comic. Pictures taken before a failure are kept."""
+    fix = lambda s: {k: [{**x, "mesh": _bin(x["mesh"], True)} for x in s[k]] for k in ("actors", "props")}
+    jobs = {out: {**s, **fix(s), "folder": str(out.with_suffix("").resolve()), "mesh": ""} for out, s in shots.items()}
+    try:
+        unity.render(list(jobs.values()))
+    finally:
+        for out, s in jobs.items():
+            if (got := Path(s["folder"]) / "f_0001.jpg").exists():
+                got.replace(out)
+            shutil.rmtree(s["folder"], ignore_errors=True)
 
 
 def unity_prepare(script, size, pal, acts=None) -> bool:

@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import accounts, activity, ai, attach, cast, chat, config, db, engine, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube, version
+from . import accounts, activity, ai, attach, cast, chat, comic, config, db, engine, gen, local, mcp_server, media, phases, project, studio, tools, voice, youtube, version
 from . import models as offers
 
 STATIC = Path(__file__).with_name("static")
@@ -117,11 +117,12 @@ def password(b: Password):
 def state(channel: int = 0):
     ch = engine.desk(channel) or None  # trang quản lý xem từng kênh một
     k = engine.key(ch)
-    vids = db.q("SELECT id,title,angle,format,status,error,publish_at,demo,approved,project_id,rush FROM videos WHERE status!='cancelled' AND channel_id IS ? ORDER BY COALESCE(publish_at,created) DESC LIMIT 100", k)
+    vids = db.q("SELECT id,title,angle,format,status,error,publish_at,demo,approved,project_id,rush,comic FROM videos WHERE status!='cancelled' AND channel_id IS ? ORDER BY COALESCE(publish_at,created) DESC LIMIT 100", k)
     outs = db.q("""SELECT o.id,o.video_id,o.language,o.kind,o.status,o.title,o.upload_url LIKE 'studio:%' draft,o.youtube_id,o.published,o.privacy,o.duration,o.audio_path IS NOT NULL audio,o.video_path IS NOT NULL video,
         o.srt_path IS NOT NULL srt, o.thumb_path IS NOT NULL thumb,(SELECT views FROM stats WHERE scope='video' AND ref=o.youtube_id ORDER BY day DESC LIMIT 1) views FROM outputs o ORDER BY o.kind='dub',o.kind='channel',o.id""")
     for v in vids:
         v["outputs"] = [o for o in outs if o["video_id"] == v["id"]]
+        v["see"] = comic.waits(v)
     goals = engine.goals(ch)
     return {"paused": config.get("paused"), "setup": tools.setup(bool(goals) or bool(db.one("SELECT 1 FROM goals g JOIN projects p ON p.id=g.project_id WHERE g.status='active' AND p.status='active'"))), "results": engine.performance(engine.everything(ch), 30), "projects": project.public(), "todo": engine.todos(), "activity": activity.public(), "channel": k, "goals": goals, "campaign": engine.campaign(ch), "videos": vids,
             "chrome": studio.status, "found": [{k: f[k] for k in ("yt_id", "title", "label")} | {"handle": f.get("handle", ""), "avatar": studio.avatar_file(f["yt_id"]).exists()} for f in studio.found()], "channels": [{**c, "avatar": studio.avatar_file(c["yt_id"]).exists()} for c in db.q("SELECT id,title,yt_id,handle,language,follows,status,token LIKE 'chrome:%' chrome FROM channels ORDER BY is_main DESC,id")],
@@ -138,10 +139,20 @@ def video(vid: int):
     v["main"] = engine.main_lang(engine.channel(v["channel_id"]))
     v["gio_dang"] = v["publish_at"] and datetime.fromtimestamp(v["publish_at"], config.tz()).strftime("%Y-%m-%dT%H:%M")
     v["editable"] = v["status"] in engine.EDITABLE and not any(o["youtube_id"] for o in v["outputs"])
+    v["see"], v["panels"] = comic.waits(v), comic.panels(vid, v["script"]["main"], v["format"], v["main"]) if v["script"] else []
+    v["drawing"] = bool(db.one("SELECT 1 FROM jobs WHERE kind='comic' AND ref=? AND status IN('queued','running')", vid))
     v["files"] = {o["language"]: {"id": o["id"], "video": bool(o["video_path"] and Path(o["video_path"]).exists()), "kind": o["kind"],
                                   "thumbs": [n for n in range(1, media.THUMBS + 1) if engine.thumb_file(vid, o["language"], n).exists()]}
                   for o in db.q("SELECT * FROM outputs WHERE video_id=?", vid)}
     return v
+
+
+@web.get("/api/video/{vid}/comic/{name}", dependencies=OWNER)
+def comic_panel(vid: int, name: str):
+    f = comic.file(vid, name)
+    if not f.exists():
+        raise HTTPException(404)
+    return FileResponse(f, headers={"Cache-Control": "private, max-age=86400"})
 
 
 class Edit(BaseModel):
@@ -457,6 +468,10 @@ def video_action(vid: int, action: str):
         engine.resume_video(vid)
     elif action == "rush":
         told = engine.rush_video(vid)
+    elif action == "comic":
+        told = engine.draw_comic(vid)
+    elif action == "film":
+        told = engine.film_comic(vid)
     elif action == "cancel":
         engine.cancel_video(vid)
     elif action == "posted":
@@ -786,7 +801,7 @@ def channel(cid: int, b: Channel):
         to = db.one("SELECT follows FROM channels WHERE id=?", b.follows)
         if b.follows == cid or not to or to["follows"] or db.one("SELECT 1 FROM channels WHERE follows=?", cid):
             raise ValueError("Chỉ đăng bản dịch được từ một kênh có chiến dịch riêng, và kênh này không được có kênh khác đang theo")
-        db.run("""DELETE FROM jobs WHERE status='queued' AND ((kind='strategy' AND ref=?) OR (kind IN('script','render') AND ref IN(SELECT id FROM videos WHERE channel_id=?)))""", cid, cid)
+        db.run("""DELETE FROM jobs WHERE status='queued' AND ((kind='strategy' AND ref=?) OR (kind IN('script','comic','render') AND ref IN(SELECT id FROM videos WHERE channel_id=?)))""", cid, cid)
     db.update("channels", cid, language=b.language, follows=b.follows or None)
     engine.kick()
     return {"ok": True}

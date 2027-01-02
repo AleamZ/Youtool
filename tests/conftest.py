@@ -88,5 +88,5 @@ def world(tmp_path):
     youtube._cache.clear()
     Fake.s = {"sessions": {}, "videos": {}, "captions": [], "thumbs": [], "tts": []}
     config.bootstrap()
-    config.put("paused", False)
+    config.put("paused", False); config.put("comic_first", False)  # truyện tranh có bài kiểm tra riêng
     return Fake.s

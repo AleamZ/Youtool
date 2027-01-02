@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS videos(
   format TEXT NOT NULL DEFAULT 'long', status TEXT NOT NULL DEFAULT 'planned',
   script TEXT, qa TEXT, error TEXT NOT NULL DEFAULT '', publish_at REAL, demo INTEGER NOT NULL DEFAULT 0,
   approved INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, channel_id INTEGER, project_id INTEGER,
-  tries INTEGER NOT NULL DEFAULT 0, rush REAL NOT NULL DEFAULT 0);          -- tries: số lần YouTool đã tự làm lại sau khi hỏng
+  tries INTEGER NOT NULL DEFAULT 0, rush REAL NOT NULL DEFAULT 0,
+  comic TEXT NOT NULL DEFAULT '');         -- truyện tranh xem trước: rỗng là chưa vẽ xong, wait là chờ chủ kênh xem, ok là được dựng. tries: số lần YouTool đã tự làm lại sau khi hỏng
 CREATE TABLE IF NOT EXISTS projects(       -- mỗi sản phẩm một dự án; project_id NULL ở bảng khác: nội dung chung của kênh
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, brief TEXT NOT NULL DEFAULT '', audience TEXT NOT NULL DEFAULT '', links TEXT NOT NULL DEFAULT '',
   channel_id INTEGER, settings TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'active', created REAL NOT NULL);  -- active | paused | closed
@@ -91,7 +92,7 @@ _migrating = threading.Lock()
 def _migrate(c: sqlite3.Connection) -> None:
     """Bring a database from before channels had campaigns of their own up to date."""
     cols = lambda t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")}
-    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat") and "extra" in cols("chat") and "handle" in cols("channels") and "rig" in cols("files") and "account" in cols("usage") and "tries" in cols("steps") and "rush" in cols("steps"):
+    if "follows" in cols("channels") and "channel_id" in cols("reports") and "source" in cols("stats") and "project_id" in cols("videos") and "project_id" in cols("chat") and "extra" in cols("chat") and "handle" in cols("channels") and "rig" in cols("files") and "account" in cols("usage") and "tries" in cols("steps") and "rush" in cols("steps") and "comic" in cols("videos"):
         return
     c.execute("BEGIN IMMEDIATE")
     try:
@@ -109,6 +110,9 @@ def _migrate(c: sqlite3.Connection) -> None:
                 c.execute(f"ALTER TABLE {t} ADD COLUMN tries INTEGER NOT NULL DEFAULT 0")
             if "rush" not in cols(t):
                 c.execute(f"ALTER TABLE {t} ADD COLUMN rush REAL NOT NULL DEFAULT 0")  # lúc chủ kênh bảo làm ngay, 0 là không
+        if "comic" not in cols("videos"):
+            c.execute("ALTER TABLE videos ADD COLUMN comic TEXT NOT NULL DEFAULT ''")
+            c.execute("UPDATE videos SET comic='ok' WHERE id IN(SELECT video_id FROM outputs)")  # phim đã dựng thì thôi
         if "account" not in cols("usage"):
             c.execute("ALTER TABLE usage ADD COLUMN account INTEGER")
         if "rig" not in cols("files"):
