@@ -11,7 +11,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOp
 
 from . import acting, activity, config, db, media, unity
 
-LOOK = 4  # tăng số này khi đổi cách vẽ, để khung cũ được vẽ lại
+LOOK = 5  # tăng số này khi đổi cách vẽ, để khung cũ được vẽ lại
 BATCH = 30  # số khung mỗi lần mở Unity: đủ nhiều cho nhanh, đủ ít để thấy dần và dừng được
 SIZE = {"short": (720, 1280), "long": (1280, 720)}
 

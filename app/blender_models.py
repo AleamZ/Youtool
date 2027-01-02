@@ -274,6 +274,116 @@ def whole(me, side):
     return [val[k] for k in key]
 
 
+def mend(obs, masks):
+    """Complete an arm the game marked only in part (a hand without its sleeve, say) after the other arm, seen in a mirror. Says what it did: "" nothing, "mended" or "weak"."""
+    pts, out, arm, size, join, tris, corner = [], [], [], [], [], [], []  # mọi điểm của mọi lưới, điểm trùng chỗ gộp làm một
+    for o in obs:
+        me, same, mw = o.data, {}, o.matrix_world
+        turn, big = mw.to_3x3().inverted_safe().transposed(), mw.median_scale ** 2 / 3
+        key = []
+        for v in me.vertices:
+            k = same.setdefault(tuple(round(c, 5) for c in v.co), len(pts))
+            if k == len(pts):
+                pts.append(mw @ v.co)
+                out.append(Vector())
+                arm.append(0.0)
+                size.append(0.0)
+                join.append([])
+            out[k] += turn @ v.normal
+            key.append(k)
+        ks = [key[l.vertex_index] for l in me.loops]
+        for k, a in zip(ks, masks[o.name][2]):
+            if abs(a) >= .5:
+                arm[k] = math.copysign(1.0, a)
+        for e in me.edges:
+            a, b = key[e.vertices[0]], key[e.vertices[1]]
+            if a != b:
+                join[a].append(b)
+                join[b].append(a)
+        me.calc_loop_triangles()
+        for t in me.loop_triangles:
+            tris.append([key[i] for i in t.vertices])
+            for k in tris[-1]:
+                size[k] += t.area * big
+        corner.append((o.name, ks))
+    full = {s: sum(z for a, z in zip(arm, size) if a == s) for s in (-1.0, 1.0)}
+    if not all(full.values()):
+        return ""
+    tree = KDTree(len(pts))
+    for i, p in enumerate(pts):
+        tree.insert(p, i)
+    tree.balance()
+    xs, zs = [p.x for p in pts], [p.z for p in pts]
+    tall, mid = max(zs) - min(zs), (max(xs) + min(xs)) / 2
+    free = [p for p, a in zip(pts, arm) if not a]
+    free = free[::max(1, len(free) // 400)]
+    flip = lambda p, c: Vector((2 * c - p.x, p.y, p.z))
+    # mặt soi gương: chỗ mà thân bên này trùng thân bên kia nhất; đồ đeo một bên không kéo lệch được vì mỗi điểm chỉ tính tới 5% chiều cao
+    mid = min((mid + k * .005 * tall for k in range(-30, 31)), key=lambda c: sum(min(.05 * tall, tree.find(flip(p, c))[2]) for p in free))
+
+    def twin(i, far):
+        """What the other side has in the same place, facing the same way: 1 arm, 0 body, None nothing there."""
+        _, j, d = tree.find(flip(pts[i], mid))
+        if d > far * tall or Vector((-out[i].x, out[i].y, out[i].z)).dot(out[j]) <= 0:
+            return None
+        return abs(arm[j]) if (pts[j].x - mid) * (pts[i].x - mid) < 0 else None
+
+    def lacks(s):
+        """Points that are bare here and arm over there."""
+        side = 1 if sum((p.x - mid) * z for p, a, z in zip(pts, arm, size) if a == s) > 0 else -1
+        return {i for i, a in enumerate(arm) if not a and (pts[i].x - mid) * side > 0 and twin(i, .06)}
+
+    def grow(seeds, over):
+        seen, todo = set(), list(seeds)
+        while todo:
+            for j in join[todo.pop()]:
+                if j in over and j not in seen:
+                    seen.add(j)
+                    todo.append(j)
+        return seen
+
+    gap = {}
+    for s in full:
+        want = lacks(s)
+        got = grow([i for i, a in enumerate(arm) if a == s], want)
+        gap[s] = sum(size[i] for i in got) / full[-s], got, want
+    cut = {s: 0.0 for s in full}  # đường cắt giữa tay và thân dài bao nhiêu: tay đủ thì cắt gọn một vòng ở vai, tay thiếu thì nham nhở
+    for t in tris:
+        for s in full:
+            i = [k for k in t if arm[k] == s]
+            if 0 < len(i) < 3:
+                a = i[0] if len(i) == 1 else next(k for k in t if arm[k] != s)
+                b, c = [k for k in t if k != a][:2] if len(set(t)) == 3 else (a, a)
+                cut[s] += (pts[b] - pts[c]).length / 2
+    s = max(gap, key=lambda s: gap[s][0])
+    if gap[s][0] < .12 or gap[s][0] < 2 * gap[-s][0] or cut[s] < 1.4 * cut[-s]:  # hai tay được đánh dấu như nhau: không đụng vào
+        return ""
+    got, want = gap[s][1:]
+    lost = {i for i, a in enumerate(arm) if a == s and twin(i, .03) == 0}  # dấu lem sang thân
+    new = {i for i, a in enumerate(arm) if a == s} - lost | got
+    edge, rest = {j for i in new for j in join[i]} - new, {i for i in range(len(pts)) if i not in new}
+    for i in edge:  # lỗ nhỏ nằm lọt trong tay, như cái cúc
+        if i in rest:
+            hole = grow([i], rest) | {i}
+            rest -= hole
+            if len(hole) < .05 * len(new):
+                new |= hole
+    main, left = set(), set(new)
+    while left:  # chỉ giữ mảnh lớn nhất, mảnh vụn rơi lại trên thân thì bỏ
+        i = left.pop()
+        part = grow([i], left) | {i}
+        left -= part
+        main = max(main, part, key=len)
+    ok = sum(size[i] for i in got) > .7 * sum(size[i] for i in want) and sum(size[i] for i in main) < 1.5 * max(full.values())
+    for name, ks in corner:
+        m = masks[name][2]
+        if ok:
+            masks[name][2] = [s if k in main else 0.0 if arm[k] == s else a for k, a in zip(ks, m)]
+        else:  # không chắc thì giữ nguyên dấu, chỉ cho tay đó cử động nhẹ
+            masks[name][2] = [a * .3 if a * s > 0 else a for a in m]
+    return "mended" if ok else "weak"
+
+
 def ease(obs, masks):
     """Let an arm take hold gradually where its skin runs on into the body, so raising it stretches the sleeve instead of tearing it."""
     pts = [(o.matrix_world @ Vector(c)).z for o in obs for c in o.bound_box]
@@ -331,6 +441,7 @@ def convert(spec):
     bpy.context.view_layer.update()
     masks = {} if not spec.get("rig") else lend(obs, marks) if marks else {o.name: read_masks(o.data) for o in obs}
     if masks:
+        mend(obs, masks)
         ease(obs, masks)
     for o in obs:
         me = o.data

@@ -66,6 +66,12 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.mesh.primitive_grid_add(x_subdivisions=60, y_subdivisions=60, size=1, rotation=(math.pi / 2, 0, 0)); o = bpy.context.object; bpy.context.view_layer.update()
 x = [o.data.vertices[l.vertex_index].co.x for l in o.data.loops]; m = {o.name: [[], [], [1.0 if a > 0 else 0.0 for a in x]]}; ease([o], m); m = m[o.name][2]
 assert all(w == 0 for a, w in zip(x, m) if a <= 0) and all(w > .99 for a, w in zip(x, m) if a > .08) and all(0 < w < .9 for a, w in zip(x, m) if 0 < a < .03)
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.mesh.primitive_uv_sphere_add(radius=.5, segments=48, ring_count=48); o = bpy.context.object; o.scale = (2, .25, .3); bpy.context.view_layer.update()
+co = [o.data.vertices[l.vertex_index].co for l in o.data.loops]; whole_ = [1.0 if c.x > .2 else -1.0 if c.x < -.2 else 0.0 for c in co]
+m = {o.name: [[], [], list(whole_)]}; assert mend([o], m) == "" and m[o.name][2] == whole_
+m = {o.name: [[], [], [0.0 if a < 0 and abs(c.y) < .25 and c.x > -.42 else a for a, c in zip(whole_, co)]]}; assert mend([o], m) == "mended"  # chỉ bàn tay và hai dải được đánh dấu
+assert sum(a != b for a, b in zip(m[o.name][2], whole_)) < .03 * len(whole_)
 print("TAY-XONG")
 ''', encoding="utf-8"); (tmp_path / "j.json").write_text("{}")
     r = subprocess.run(["blender", "-b", "--factory-startup", "-P", str(tmp_path / "t.py"), "--", str(tmp_path / "j.json")], capture_output=True, text=True); assert "TAY-XONG" in r.stdout, r.stdout[-800:] + r.stderr[-800:]

@@ -562,8 +562,8 @@ def _png(p: Path) -> bytes:
 
 def _glb_path(x, rig) -> Path:
     if n := _film(x):
-        return db.DATA / "models" / f"dien-{x['id']}-{Path(n).stem}-{x['turn']}{'-r2' if rig else ''}.glb"
-    return db.DATA / "models" / f"game-{x['id']}-{int(x['mtime'])}-{x['size']}-{x['turn']}{'-r2' if rig else ''}.glb"
+        return db.DATA / "models" / f"dien-{x['id']}-{Path(n).stem}-{x['turn']}{'-r3' if rig else ''}.glb"
+    return db.DATA / "models" / f"game-{x['id']}-{int(x['mtime'])}-{x['size']}-{x['turn']}{'-r3' if rig else ''}.glb"
 
 
 def glbs(pid, want) -> None:
