@@ -14,10 +14,12 @@ from . import config, db
 
 HERE = Path(__file__).with_name("unity")
 LOCK = threading.Lock()  # một project chỉ mở được bằng một Unity
+PAUSE = 20
 RETRY = 1800  # giây chờ sau một lần lỗi trước khi thử lại, để một video không đợi Unity nhiều lần
 BLOCKED = 600  # bị chặn từ bên ngoài (giấy phép, project đang mở) thì hỏi lại sớm hơn
 LICENSE = "Unity chưa có giấy phép."
 OPEN = "Project dựng hình của YouTool đang mở"
+START = "Unity khởi động chậm vì máy đang bận"
 last = {"error": "", "at": 0.0}
 
 
@@ -82,6 +84,8 @@ def explain(log: str) -> str:
         return LICENSE + " Hãy mở Unity Hub, đăng nhập, kích hoạt gói Personal rồi để Hub mở. Đang chạy một bản Unity khác thì hãy đóng nó."
     if "another unity instance is running with this project" in low or "multiple unity instances" in low:
         return OPEN + " trong một cửa sổ Unity khác"
+    if "could not connect to ipc stream" in low or "unity package manager local server" in low:
+        return START
     if "no graphics device" in low:
         return "Unity không dùng được card đồ họa"
     m = re.search(r"YOUTOOL FAIL ([^\n]+)", log) or re.search(r"([^\n]*error CS\d+[^\n]*)", log)
@@ -90,7 +94,7 @@ def explain(log: str) -> str:
 
 def blocked(error: str) -> bool:
     """Something outside the video is in the way, so trying again later is enough and the video is not at fault."""
-    return error.startswith((LICENSE, OPEN))
+    return error.startswith((LICENSE, OPEN, START))
 
 
 def _wait(e: UnityError, seconds: float) -> UnityError:
@@ -126,7 +130,7 @@ def _run(exe, clips, timeout):
     cmd = [exe, "-batchmode", "-projectPath", str(root), "-executeMethod", "YouToolRender.Run", "-logFile", str(log), "-ytspec", str(spec)]
     env = {k: v for k, v in os.environ.items() if not k.startswith("YOUTOOL_")}
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)  # nhường máy cho chủ kênh
-    for _ in range(2):  # lần đầu Unity có thể cần chạy lại sau khi đổi hệ màu
+    for _ in range(3):  # lần đầu Unity có thể cần chạy lại sau khi đổi hệ màu
         log.unlink(missing_ok=True)
         try:
             p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, env=env, creationflags=flags)
@@ -134,7 +138,9 @@ def _run(exe, clips, timeout):
             raise UnityError(f"Unity chạy quá {timeout // 60} phút") from None
         except OSError as e:
             raise UnityError(f"Không mở được Unity: {type(e).__name__}") from None
-        if p.returncode != 10:
+        if p.returncode and log.exists() and explain(log.read_text(encoding="utf-8", errors="replace")) == START:
+            time.sleep(PAUSE)  # máy đang bận, mở lại là được
+        elif p.returncode != 10:
             break
     bad = [c for c in clips if len(list(Path(c["folder"]).glob("f_*.jpg"))) != c["frames"]]
     if p.returncode or bad:

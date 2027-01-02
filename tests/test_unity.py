@@ -135,3 +135,14 @@ def test_finished_shots_survive_a_failure(fake, monkeypatch):
     monkeypatch.setattr(unity, "chosen", lambda: "x"); monkeypatch.setattr(media, "unity_clips", lambda s: half([{"folder": str(fake / "z"), "frames": 0}]))
     with pytest.raises(media.RenderError) as e: media.unity_prepare({"scenes": [{"visual": "act"}]}, (64, 64), media.PALETTES[0], {0: {}})
     assert e.value.wait == 605
+
+
+def test_a_slow_start_is_tried_again_at_once(fake, monkeypatch):
+    (fake / "fail").write_text('[Package Manager] Could not connect to IPC stream "Upm-1" after 30.5 seconds.')
+    clip = {"folder": str(fake / "c"), "frames": 2, "width": 8, "height": 8, "kind": "shot"}
+    (fake / "runs").write_text("x")
+    monkeypatch.setattr(unity.time, "sleep", lambda s: (fake / "fail").unlink())
+    unity.render([clip]); assert (fake / "runs").read_text() == "xxx" and not unity.last["error"]
+    (fake / "fail").write_text("Could not connect to IPC stream"); monkeypatch.setattr(unity.time, "sleep", lambda s: None)
+    with pytest.raises(unity.UnityError, match="máy đang bận") as e: unity.render([clip])
+    assert 0 < e.value.wait <= 605
