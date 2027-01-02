@@ -1,5 +1,6 @@
 """Stories acted by a project's own 3D characters: who can act, the AI's story, reading a body, choreography, and the Unity job."""
 import json
+import math
 import re
 import shutil
 import sys
@@ -263,3 +264,17 @@ def test_nobody_stands_before_the_speaker_and_light_follows_the_shot():
             p = acting.perform(act, {1: g}, 2, False)
             s = comic._heads(p["camera"][-7:], [{"height": c["height"], "wide": .35, "f": f[-len(acting.CHANNELS):], **{k: g[k] for k in ("waist", "neck", "neckX", "head", "eyes", "mouth")}} for c, f in zip(cast, p["cast"])], False)[0]
             assert s and s[1] > .7, (cam, n, s)
+
+
+def test_camera_never_sits_inside_anybody():
+    g = {**acting.plain_rig((.7, 1, .5)), "body": "mermaid"}; N = len(acting.CHANNELS)
+    def who(n, a, b): return {"name": n, "model": 1, "height": 1.2, "start": a, "end": b, "actions": ["talk"], "look_at": "", "voice": "girl"}
+    for cam in ("medium", "close", "push_in", "low_angle", "follow"):
+        for n in (1, 2, 3, 4):
+            act = {"n": n, "camera": cam, "focus": "B", "speaker": "B", "cast": [who("A", "left", "off_left"), who("B", "back", "back")], "pause": 0, "place": {"kind": "underwater", "light": "day", "pieces": [], "scatter": []}, "things": []}
+            p = acting.perform(act, {1: g}, 4, False)
+            a, c, near = p["cast"][0], p["camera"], [9]
+            for f in range(0, p["frames"], 4):
+                e = c[f * 7:f * 7 + 7]; dx, dz, ax, az = a[f * N] - e[0], a[f * N + 2] - e[2], e[3] - e[0], e[5] - e[2]
+                if dx * ax + dz * az > -.35 * math.hypot(ax, az): near.append(math.hypot(dx, dz))  # ở hẳn sau máy thì không lọt vào hình
+            assert min(near) > .7, (cam, n, min(near))

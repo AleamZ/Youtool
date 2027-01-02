@@ -75,3 +75,10 @@ assert sum(a != b for a, b in zip(m[o.name][2], whole_)) < .03 * len(whole_)
 print("TAY-XONG")
 ''', encoding="utf-8"); (tmp_path / "j.json").write_text("{}")
     r = subprocess.run(["blender", "-b", "--factory-startup", "-P", str(tmp_path / "t.py"), "--", str(tmp_path / "j.json")], capture_output=True, text=True); assert "TAY-XONG" in r.stdout, r.stdout[-800:] + r.stderr[-800:]
+
+
+def test_chat_knows_what_films_and_what_draws(world, monkeypatch):
+    from app import chat, engine
+    monkeypatch.setattr(shutil, "which", lambda x: "/x/" + x); monkeypatch.setattr(unity, "find", lambda: "/x/Unity"); config.put("engine_3d", "blender")
+    t = chat._context(engine.must_desk(0, 0), "đang vẽ bằng tool gì")["cong_cu_dung_hinh"]; assert t["phim_nhan_vat_3d"] == "Blender" and t["truyen_tranh_xem_truoc"] == "Unity"
+    assert "engine_3d = " in t["ghi_chu"] and "engine_3d" in chat.SETTINGS and chat.perform({"do": "setting", "id": 0, "key": "engine_3d", "value": "unity"}, engine.must_desk(0, 0)) and not stage.films()

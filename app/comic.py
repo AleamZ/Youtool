@@ -11,7 +11,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOp
 
 from . import acting, activity, config, db, media, unity
 
-LOOK = 5  # tăng số này khi đổi cách vẽ, để khung cũ được vẽ lại
+LOOK = 6  # tăng số này khi đổi cách vẽ, để khung cũ được vẽ lại
 BATCH = 30  # số khung mỗi lần mở Unity: đủ nhiều cho nhanh, đủ ít để thấy dần và dừng được
 SIZE = {"short": (720, 1280), "long": (1280, 720)}
 
@@ -149,7 +149,7 @@ def _talk(im, sc, spec, lang) -> Image.Image:
     """Put the words on the picture: a bubble pointing at whoever speaks, or a caption box for the narrator, off every face."""
     W, H = im.size
     U, tall = min(W, H) / 720, H > W
-    faces, bodies, mouth = [], [], None
+    faces, bodies, mouth, mine = [], [], None, None
     for who, head in zip(sc["act"]["cast"], _heads(spec["camera"], spec["actors"], tall)):
         if not head or not head[1]:
             continue
@@ -159,6 +159,7 @@ def _talk(im, sc, spec, lang) -> Image.Image:
         if b := head[2]:
             bodies.append([min(k, max(0, v * k)) for v, k in zip(b, (W, H, W, H))])
         if who["name"] == sc["act"]["speaker"] and head[1] > .35:  # người nói khuất mặt thì bóng lời không chỉ vào ai
+            mine = faces[-1]
             mouth = ((box[0] + box[2]) / 2, box[1] + (box[3] - box[1]) * .68, (box[2] - box[0]) / 2)
     says, text = sc["act"]["speaker"], sc["narration"].strip()
     fs = int((33 if len(text) < 130 else 28 if len(text) < 220 else 24) * U)
@@ -173,7 +174,12 @@ def _talk(im, sc, spec, lang) -> Image.Image:
         over = lambda a: max(0, min(box[2], a[2]) - max(box[0], a[0])) * max(0, min(box[3], a[3]) - max(box[1], a[1]))
         hit = sum(over(f) / max(1, (f[2] - f[0]) * (f[3] - f[1])) for f in faces) + .22 * sum(over(b) for b in bodies) / (w * h)  # che mặt thì không, che thân thì hạn chế
         far = math.hypot((c[0] + w / 2 - mouth[0]) / W, (c[1] + h / 2 - mouth[1]) / H) if mouth else c[0] / W * .1 + c[1] / H * .2
-        return hit * 5 + far + (c[0] < 70 * U and box[3] > H - 60 * U)  # góc dưới bên trái là số khung
+        cross = 0
+        if mouth:  # đuôi bóng không đi ngang mặt người khác
+            a, b = min(max(mouth[0], box[0]), box[2]), min(max(mouth[1], box[1]), box[3])
+            way = [(a + (mouth[0] - a) * i / 12, b + (mouth[1] - b) * i / 12) for i in range(13)]
+            cross = sum(any(f[0] < u < f[2] and f[1] < v < f[3] for u, v in way) for f in faces if f is not mine)
+        return hit * 5 + far + cross * 1.2 + (c[0] < 70 * U and box[3] > H - 60 * U)  # góc dưới bên trái là số khung
     x, y = min(((x, y) for x in {m + max(0, W - 2 * m - w) * i / 8 for i in range(9)} for y in {m + max(0, H - 2 * m - h) * i / 6 for i in range(7)}), key=bad)
     d, line, black = ImageDraw.Draw(im), 4 * U, (22, 20, 28)
     if says:
@@ -185,7 +191,8 @@ def _talk(im, sc, spec, lang) -> Image.Image:
             inside = x < mouth[0] < x + w and y < mouth[1] < y + h
             dx, dy = mouth[0] - cx, mouth[1] - cy
             far = math.hypot(dx, dy) or 1
-            k = max(0, far - mouth[2] * .75) / far  # dừng ngay trước mặt
+            edge = min(mouth[2] / max(1e-6, abs(dx)), (mouth[1] - mine[1] if dy > 0 else mine[3] - mouth[1]) / max(1e-6, abs(dy)))
+            k = max(0, 1 - max(mouth[2] * .75 / far, min(1, edge) * .8))  # dừng ngay trước mặt, không chạm mắt
             s = 15 * U
             tail = None if inside else [(cx - dy / far * s, cy + dx / far * s), (cx + dy / far * s, cy - dx / far * s), (cx + dx * k, cy + dy * k)]
         if tail:

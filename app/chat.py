@@ -7,11 +7,11 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from . import ai, attach, config, db, engine, local, mcp_server, phases, project, recall
+from . import ai, attach, config, db, engine, local, mcp_server, phases, project, recall, stage, unity
 from .schemas import M
 
 ROUNDS = 6
-SETTINGS = mcp_server.ALLOWED | {"require_approval", "privacy"}  # khóa API và hạn mức chi tiêu không đổi được qua chat
+SETTINGS = mcp_server.ALLOWED | {"require_approval", "privacy", "engine_3d"}  # khóa API và hạn mức chi tiêu không đổi được qua chat
 
 HELP = {
     "project_add": "tạo dự án cho một sản phẩm: title = tên, text = mô tả đúng như chủ kênh nói, value = các liên kết, key = mục tiêu nếu có",
@@ -253,6 +253,14 @@ def _safe(a: dict, ch, where="0") -> dict:
     return r
 
 
+def _tools() -> dict:
+    """What draws and films on this machine right now, so the answer never has to be guessed from old log lines."""
+    here = {"Blender": stage.ready(), "Unity": unity.stage()}
+    film = "Blender" if stage.films() else "Unity" if here["Unity"] else "chưa có công cụ"
+    return {"phim_nhan_vat_3d": film, "truyen_tranh_xem_truoc": "Unity" if here["Unity"] else "Blender" if here["Blender"] else "chưa có công cụ", "co_tren_may": [k for k, v in here.items() if v],
+            "ghi_chu": "Đây là tình trạng thật lúc này, lỗi cũ trong nhật ký không nói lên điều gì. Đổi công cụ quay phim bằng setting engine_3d = blender, unity hoặc auto; truyện tranh luôn vẽ bằng Unity nếu máy có."}
+
+
 def _context(ch, ask="") -> dict:
     cid, pid = engine.key(ch) or 0, engine.pkey(ch) or 0
     scope = ch if pid else engine.everything(ch)
@@ -260,6 +268,7 @@ def _context(ch, ask="") -> dict:
             "muc_tieu": [{k: g[k] for k in ("id", "text", "metric", "target", "current", "deadline", "project_id")} for g in engine.goals(scope)],
             "lich": [{**v, "publish_at": v["publish_at"] and datetime.fromtimestamp(v["publish_at"], config.tz()).strftime("%Y-%m-%d %H:%M")} for v in
                      db.q(f"SELECT id,title,status,comic truyen_tranh,approved,publish_at,project_id FROM videos WHERE status!='cancelled' AND {engine.mine(scope)} ORDER BY id DESC LIMIT 40")],
+            "cong_cu_dung_hinh": _tools(),
             "cai_dat": {k: engine.cfg(ch, k) for k in sorted(SETTINGS)}}
 
 

@@ -693,6 +693,11 @@ def _settle(out, cast, group, close, tall, flip, tight=False, star=""):
         """How much of the faces that matter is behind somebody standing closer."""
         worst = 0.0
         for f, row in rows.items():
+            for c, half, _ in who:  # máy đứng sát ai quá thì chỉ thấy một mảng màu che khung, kể cả khi người đó ở ngang máy
+                p, c_ahead = c["path"][f], [row[3] - row[0], row[5] - row[2]]
+                gap = math.hypot(p[0] - row[0], p[2] - row[2]) - half
+                if gap < .6 and p[1] - .3 < row[1] < p[1] + c["h"] + .3 and (p[0] - row[0]) * c_ahead[0] + (p[2] - row[2]) * c_ahead[1] > -half * math.hypot(*c_ahead):
+                    worst += 1.5
             deep = lambda c: sum((c["path"][f][k] - row[k]) * (row[3 + k] - row[k]) for k in range(3))
             for s, _, still in who:
                 mine = 1 if any(s is x for x in stars) else .35 if f in still else 0  # người phụ cũng nên thấy mặt, nhưng nhường người nói
@@ -733,10 +738,10 @@ def _settle(out, cast, group, close, tall, flip, tight=False, star=""):
         return bad / len(picks) * 2 + cover / len(picks) * .5 + (zoom - 1) * .9 + abs(pan) * .5, cover
 
     zooms = (1, 1.1, 1.2, 1.3, 1.45, 1.6, 1.8, 2.1)
-    best = lambda *turns: min(((cost(z, p, a), z, p, a) for a in turns for z in (zooms[:3] if tight else zooms[:7] if close else zooms) for p in (0, -.15, .15, -.3, .3, -.45, .45)), key=lambda x: x[0][0])
+    best = lambda *turns: min(((cost(z, p, a), z, p, a) for a in turns for z in (zooms[:6] if tight and len(turns) > 1 else zooms[:3] if tight else zooms[:7] if close else zooms) for p in (0, -.15, .15, -.3, .3, -.45, .45)), key=lambda x: x[0][0])
     got = best(0)
     if hidden({f: moved(out[f], *got[1:]) for f in picks}) > .1:  # có người đứng chắn mặt: cho máy vòng sang bên
-        got = min(got, best(-16, 16, -32, 32), key=lambda x: x[0][0])
+        got = min(got, best(-16, 16, -32, 32, -55, 55), key=lambda x: x[0][0])
     (_, cover), *move = got
     return [moved(r, *move) for r in out], not cover
 
