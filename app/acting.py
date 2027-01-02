@@ -135,7 +135,7 @@ class Eyes(M):
 # ---- dự án có diễn viên không ------------------------------------------------------
 def can_act() -> bool:
     import shutil
-    return unity.chosen() and bool(shutil.which("blender"))
+    return unity.stage() and bool(shutil.which("blender"))
 
 
 def actors(pid) -> list[dict]:

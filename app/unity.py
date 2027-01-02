@@ -53,9 +53,14 @@ def version(exe: str) -> str:
     return ".".join(map(str, k[:3])) + f"f{k[3]}" if len(k := _key(exe)) == 4 else "unity"
 
 
+def stage() -> bool:
+    """Whether characters can act here. Only Unity can film them, so choosing Blender for plain 3D scenes does not switch story films off."""
+    return bool(config.get("use_blender") and not config.get("render_node_url") and find())
+
+
 def chosen() -> bool:
-    """Whether 3D scenes should go through Unity right now."""
-    return config.get("use_blender") and not config.get("render_node_url") and config.get("engine_3d") != "blender" and bool(find())
+    """Whether plain 3D scenes should go through Unity right now."""
+    return stage() and config.get("engine_3d") != "blender"
 
 
 def stamp() -> str:

@@ -90,7 +90,7 @@ def test_choice(fake, monkeypatch):
     from app import engine
     assert unity.chosen() and engine.max_3d() == 8
     config.put("engine_3d", config.validate("engine_3d", "blender"))
-    assert not unity.chosen() and engine.max_3d() == 3
+    assert not unity.chosen() and engine.max_3d() == 3 and unity.stage()  # nhân vật diễn vẫn quay được
     with pytest.raises(ValueError):
         config.validate("engine_3d", "maya")
     config.put("engine_3d", "auto")

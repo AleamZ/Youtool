@@ -88,7 +88,7 @@ def public(pid) -> dict:
         items.append({"id": x["id"], "name": x["name"] or local._stem(x["rel"]), "what": x["what"], "role": x["role"], "v": int(x["mtime"]) + x["turn"], "shot": local._shot(pid, x["id"]).exists(),
                       "rig": rig if "mouth" in rig else None, "size": size, "voices": {k: v[str(x["id"])] for k, v in voices.items() if str(x["id"]) in v}})
     takes = [{"at": int(f.stem), **db.loads(f.read_text(encoding="utf-8"), {})} for f in sorted(_takes(pid).glob("*.json"), reverse=True) if f.with_suffix(".mp4").exists()]
-    return {"items": items, "langs": _langs(pid), "sets": len(acting.sets(pid)), "takes": takes, "voice": bool(config.get("elevenlabs_key")), "blender": bool(shutil.which("blender")), "unity": unity.chosen(),
+    return {"items": items, "langs": _langs(pid), "sets": len(acting.sets(pid)), "takes": takes, "voice": bool(config.get("elevenlabs_key")), "blender": bool(shutil.which("blender")), "unity": unity.stage(),
             "busy": {**state} if state["pid"] == pid else {"do": "khac" if state["do"] else "", "error": ""}}
 
 

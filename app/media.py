@@ -322,13 +322,14 @@ def unity_stills(shots: dict[Path, dict]) -> None:
 
 def unity_prepare(script, size, pal, acts=None) -> bool:
     """Render every 3D shot of a video plus its moving background before the scenes are put together."""
-    if not unity.chosen():
+    plain = unity.chosen()
+    if not plain and not (acts and unity.stage()):
         if acts:
-            raise RenderError("Cảnh có nhân vật diễn cần Unity. Mở Cài đặt > Dựng hình để cài hoặc chọn Unity")
+            raise RenderError("Cảnh có nhân vật diễn cần Unity. Mở Cài đặt > Dựng hình để cài Unity và bật cảnh 3D")
         return False
-    try:
-        unity_clips(list((acts or {}).values()) + ([unity_spec("backdrop", size, pal, 10)] if any(s["visual"] != "act" for s in script["scenes"]) else []) + [unity_shot(s, size, pal) for s in script["scenes"] if is_3d(s)])
-        return True
+    try:  # chủ kênh chọn Blender thì chỉ cảnh 3D đơn giản đổi sang Blender, nhân vật diễn vẫn cần Unity
+        unity_clips(list(acts.values()) if not plain else list((acts or {}).values()) + ([unity_spec("backdrop", size, pal, 10)] if any(s["visual"] != "act" for s in script["scenes"]) else []) + [unity_shot(s, size, pal) for s in script["scenes"] if is_3d(s)])
+        return plain
     except (unity.UnityError, gen.GenError, RenderError, OSError) as e:
         if acts:  # không thay phim bằng thẻ chữ
             out = RenderError(f"Unity chưa dựng được cảnh nhân vật: {e}")

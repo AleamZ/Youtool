@@ -210,6 +210,7 @@ for n, arm in (("character", 1), ("creature", 0), ("building", 0)):
     config.put("ai_provider", "demo")
     clips = media.narrate(s, "vi", work); specs = media.act_shots(s, clips, (64, 112), pid, work)
     assert len(specs) == 2 and media.unity_prepare(s, (64, 112), media.PALETTES[0], specs)
+    config.put("engine_3d", "blender"); assert acting.can_act() and not media.unity_prepare(s, (64, 112), media.PALETTES[0], specs); config.put("engine_3d", "auto")  # chọn Blender không tắt phim nhân vật
     c = json.loads(job.read_text()); assert c["frames"] * 7 == len(c["camera"]) and c["actors"][0]["body"] == "mermaid" and c["props"]
     import struct
     b = Path(c["actors"][0]["mesh"]).read_bytes(); at = 4; masks = []
