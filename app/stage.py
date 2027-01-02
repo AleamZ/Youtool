@@ -13,7 +13,7 @@ from pathlib import Path
 from . import activity, config, db
 
 HERE = Path(__file__).with_name("blender_stage.py")
-SAMPLES = 32
+SAMPLES = 16  # trên 16 gần như không thấy khác mà lâu gấp đôi
 STALL = 1200  # không ra thêm khung nào trong từng này giây thì coi như treo
 
 

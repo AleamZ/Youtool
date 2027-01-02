@@ -52,11 +52,22 @@ def towards(a, b, most):
     return a.slerp(b, min(1, most / angle)) if angle > 1e-4 else b
 
 
+PADS = []  # chỗ đặt món lớn: x, z, bán kính, độ cao. Nền ở đó phẳng để nhà không bị cát lấp
+
+
 def height(x, z):
-    """Flat where the actors are, rolling further away."""
+    """Flat where the actors are and under large pieces, rolling further away."""
+    h = hills(x, z)
+    for a, b, r, level in PADS:
+        d = np.hypot(np.asarray(x, float) - a, np.asarray(z, float) - b)
+        h = h + (level - h) * step(r * 1.9, r, d)
+    return h
+
+
+def hills(x, z):
     x, z = np.asarray(x, float), np.asarray(z, float)
     away = np.clip((np.hypot(x, z) - 7) / 14, 0, 1) * np.clip((z + 6) / 8, 0, 1)
-    return away * (np.sin(x * .21 + 1.3) * np.cos(z * .17 + .4) + .5 * np.sin(x * .43 + z * .31) + .25) * .9
+    return away * (np.sin(x * .21 + 1.3) * np.cos(z * .17 + .4) + .5 * np.sin(x * .43 + z * .31) + .25) * .55
 
 
 # ---- nhân vật không xương: bẻ lưới theo số ---------------------------------------------
@@ -385,7 +396,7 @@ def skin(part, look, a=None, tone=None, eye=None):
             thick, near = .085 * (1.0 - x2 * .55), low(size(mid - up), size(mid - down))
             colour = blend(colour, tuple(v * k for v, k in zip(tone, (.25, .07, .08))) + (1,), (1.0 - soft(0.0, 1.0, (near - thick * .5) / .05)) * across * on)
     hsv = node("HueSaturation")
-    hsv.inputs["Saturation"].default_value = 1.1
+    hsv.inputs["Saturation"].default_value = 1.2
     t.links.new(colour, hsv.inputs["Color"])
     colour = hsv.outputs[0]
     t.links.new(colour, p.inputs["Base Color"])
@@ -560,13 +571,17 @@ def air(c, look):
     rnd, moving = random.Random(c["seed"] * 7 + 3), []
     r = rnd.uniform
 
-    def glow(name, color, power, alpha=None, across=False):
+    def glow(name, color, power, alpha=None, across=False, ring=False):
         m = material(name)
         t, e, clear, mx = m.node_tree, node("Emission"), node("BsdfTransparent"), node("MixShader")
         e.inputs["Color"].default_value, e.inputs["Strength"].default_value = color, power
         if across:  # mờ dần ra mép và xuống dưới
             u, v, _ = xyz(node("TexCoord").outputs["Generated"])
             E.put(mx.inputs[0], sin(u * math.pi) * sin(u * math.pi) * soft(0.0, .7, v) * alpha)
+        elif ring:  # bong bóng trong suốt, chỉ thấy viền và một đốm sáng
+            n, (nx, _, nz) = node("LayerWeight"), xyz(node("NewGeometry").outputs["Normal"])
+            n.inputs["Blend"].default_value = .5
+            E.put(mx.inputs[0], sat(soft(.45, .95, E(n.outputs["Facing"])) * alpha + .05 + soft(.8, .95, nz * .8 - nx * .6) * .7))
         else:
             E.put(mx.inputs[0], alpha)
         t.links.new(clear.outputs[0], mx.inputs[1])
@@ -584,16 +599,18 @@ def air(c, look):
         return o
     quad, face = V3([[-.5, -.5, 0], [.5, -.5, 0], [-.5, .5, 0], [.5, .5, 0]], float), V3([[0, 2, 1], [1, 2, 3]])
     for i in range(12 if look["rays"] > 0 else 0):
-        o = put(build("ray", quad, face, None, glow("ray", rgb(look["sun"]), 1, look["rays"] * (.5 + .25 * (i % 3)), True)))
-        o.scale, o.rotation_euler = (r(1.6, 5), 1, 24), (0, math.radians(14), 0)
+        o = put(build("ray", quad, face, None, glow("ray", rgb(look["sun"]), 1, look["rays"] * (.22 + .12 * (i % 3)), True)))
+        o.scale, o.rotation_euler = (r(.8, 2.6), 1, 24), (0, math.radians(14), 0)
         moving.append((o, r(-16, 16), 10, r(5, 24), 0))
     drop = bpy.data.meshes.new("drop")
     import bmesh
     b = bmesh.new()
-    bmesh.ops.create_icosphere(b, subdivisions=2, radius=.5)
+    bmesh.ops.create_icosphere(b, subdivisions=3, radius=.5)
+    for p in b.faces:
+        p.smooth = True
     b.to_mesh(drop)
     b.free()
-    for name, n, m, place, big in (("bubble", int(look["bubbles"] * 40), glow("bubble", (.7, .95, 1, 1), 1.1, .35), lambda: (r(-9, 9), r(0, 9), r(1.5, 13), r(.35, 1)), (.04, .15)),
+    for name, n, m, place, big in (("bubble", int(look["bubbles"] * 40), glow("bubble", (.8, .97, 1, 1), 1.1, .6, ring=True), lambda: (r(-9, 9), r(0, 9), r(1.5, 13), r(.35, 1)), (.04, .15)),
                                    ("dust", int(look["bubbles"] * 90) + 20, glow("dust", (1, 1, .95, 1), 1, .4), lambda: (r(-10, 10), r(0, 8), r(-3, 12), r(.03, .12)), (.01, .03))):
         me = drop.copy()
         me.materials.append(m)
@@ -639,8 +656,8 @@ def stage(c):
     d = xyz(node("TexCoord").outputs["Generated"])[2]
     seen, light, mx = node("Background"), node("Background"), node("MixShader")  # cái nhìn thấy là trời, cái chiếu sáng là màu nền của cảnh
     w.node_tree.links.new(blend(rgb(look["sky"]), rgb(look["top"]), soft(0.0, .6, d)), seen.inputs["Color"])
-    w.node_tree.links.new(blend(rgb(look["ambientLow"]), rgb(look["ambientTop"]), d * .5 + .5), light.inputs["Color"])
-    light.inputs["Strength"].default_value = .55
+    w.node_tree.links.new(blend(rgb(look["ambientLow"]), blend(rgb(look["ambientTop"]), rgb(look["ambientLow"]), .7), d * .5 + .5), light.inputs["Color"])
+    light.inputs["Strength"].default_value = .62
     w.node_tree.links.new(node("LightPath").outputs["Is Camera Ray"], mx.inputs[0])
     w.node_tree.links.new(light.outputs[0], mx.inputs[1])
     w.node_tree.links.new(seen.outputs[0], mx.inputs[2])
@@ -659,6 +676,10 @@ def stage(c):
     sc.collection.objects.link(cam)
     sc.camera = cam
     cam.data.clip_start, cam.data.clip_end, cam.data.sensor_fit = .1, 400, "VERTICAL"
+    PADS[:] = []
+    for x in sorted(c.get("props") or [], key=lambda x: -x["size"]):
+        if x["size"] >= 2.5:
+            PADS.append((x["x"], x["z"], x["size"] * .6, float(height(x["x"], x["z"]))))
     _, sand = ground(look)
     cache, mats = {}, [sand]
     for x in c.get("props") or []:

@@ -1,5 +1,6 @@
 """Runs inside Blender: blender -b --factory-startup --disable-autoexec -P blender_models.py -- job.json
 Takes a small picture of each 3D model of a game, or turns one into a GLB with its colours baked in. Source files are only read."""
+import heapq
 import json
 import math
 import re
@@ -273,6 +274,40 @@ def whole(me, side):
     return [val[k] for k in key]
 
 
+def ease(obs, masks):
+    """Let an arm take hold gradually where its skin runs on into the body, so raising it stretches the sleeve instead of tearing it."""
+    pts = [(o.matrix_world @ Vector(c)).z for o in obs for c in o.bound_box]
+    soft = .05 * (max(pts) - min(pts))
+    for o in obs:
+        me, arm = o.data, masks[o.name][2]
+        if not any(arm):
+            continue
+        same, join, at = {}, {}, [o.matrix_world @ v.co for v in me.vertices]
+        key = [same.setdefault(tuple(round(c, 5) for c in v.co), i) for i, v in enumerate(me.vertices)]
+        val = {}
+        for l, a in zip(me.loops, arm):
+            k = key[l.vertex_index]
+            val[k] = a if abs(a) < abs(val.get(k, 9)) else val[k]
+        for e in me.edges:
+            a, b = (key[i] for i in e.vertices)
+            if a != b:
+                join.setdefault(a, []).append(b)
+                join.setdefault(b, []).append(a)
+        far = {k: 0.0 for k, v in val.items() if abs(v) < .02}
+        heap = [(0.0, k) for k in far]
+        while heap:
+            d, k = heapq.heappop(heap)
+            if d > far[k]:
+                continue
+            for j in join.get(k, ()):
+                n = d + (at[j] - at[k]).length
+                if n < min(soft, far.get(j, 9e9)):
+                    far[j] = n
+                    heapq.heappush(heap, (n, j))
+        hold = lambda k: (lambda t: max(.03, t * t * (3 - 2 * t)))(far.get(k, soft) / soft)
+        masks[o.name][2] = [a * hold(key[l.vertex_index]) if abs(a) >= .02 else a for l, a in zip(me.loops, arm)]
+
+
 def lend(obs, marks):
     at, out = box(obs), {}
     for o in obs:
@@ -295,6 +330,8 @@ def convert(spec):
         o.matrix_world = Matrix.Rotation(-math.radians(spec["turn"]), 4, "Z") @ o.matrix_world
     bpy.context.view_layer.update()
     masks = {} if not spec.get("rig") else lend(obs, marks) if marks else {o.name: read_masks(o.data) for o in obs}
+    if masks:
+        ease(obs, masks)
     for o in obs:
         me = o.data
         tint = [m for m in me.materials if any(n.type == "VERTEX_COLOR" for n in m.node_tree.nodes)]

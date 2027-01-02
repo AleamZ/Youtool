@@ -1,6 +1,7 @@
 """Character films made with Blender, from the same numbers Unity gets."""
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageStat
@@ -54,3 +55,17 @@ def test_engine_choice_and_errors(world, monkeypatch, tmp_path):
     P.code = None; monkeypatch.setattr(activity, "say", lambda s: (_ for _ in ()).throw(activity.Stopped()))
     with pytest.raises(activity.Stopped): stage.render([c])
     assert P.dead  # bấm dừng thì Blender tắt theo
+
+
+@pytest.mark.skipif(not shutil.which("blender"), reason="cần Blender")
+def test_raised_arm_stretches_the_sleeve(tmp_path):
+    """The mark of an arm fades to nothing where its skin runs on into the body, and stays full further out."""
+    src = (Path(gen.__file__).parent / "blender_models.py").read_text(encoding="utf-8").split("\nfor s in job[")[0]
+    (tmp_path / "t.py").write_text(src + '''
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.mesh.primitive_grid_add(x_subdivisions=60, y_subdivisions=60, size=1, rotation=(math.pi / 2, 0, 0)); o = bpy.context.object; bpy.context.view_layer.update()
+x = [o.data.vertices[l.vertex_index].co.x for l in o.data.loops]; m = {o.name: [[], [], [1.0 if a > 0 else 0.0 for a in x]]}; ease([o], m); m = m[o.name][2]
+assert all(w == 0 for a, w in zip(x, m) if a <= 0) and all(w > .99 for a, w in zip(x, m) if a > .08) and all(0 < w < .9 for a, w in zip(x, m) if 0 < a < .03)
+print("TAY-XONG")
+''', encoding="utf-8"); (tmp_path / "j.json").write_text("{}")
+    r = subprocess.run(["blender", "-b", "--factory-startup", "-P", str(tmp_path / "t.py"), "--", str(tmp_path / "j.json")], capture_output=True, text=True); assert "TAY-XONG" in r.stdout, r.stdout[-800:] + r.stderr[-800:]
