@@ -11,7 +11,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOp
 
 from . import acting, activity, config, db, media, unity
 
-LOOK = 3  # tăng số này khi đổi cách vẽ, để khung cũ được vẽ lại
+LOOK = 4  # tăng số này khi đổi cách vẽ, để khung cũ được vẽ lại
 BATCH = 30  # số khung mỗi lần mở Unity: đủ nhiều cho nhanh, đủ ít để thấy dần và dừng được
 SIZE = {"short": (720, 1280), "long": (1280, 720)}
 
@@ -93,6 +93,8 @@ def _heads(row, actors, tall) -> list[tuple | None]:
         eyes, mouth = a.get("eyes") or [], a.get("mouth") or []
         low = min([a["neck"]] + [m - .07 for m in mouth[1:2]])  # cằm có khi thấp hơn chỗ đo được là cổ
         lean = sum(abs(math.sin(math.radians(f[k]))) for k in ("sr", "roll")) * max(0, a["neck"] - a["waist"])
+        if not mouth and a.get("body", "human") not in ("mermaid", "jelly", "human"):  # cua, cá: mặt nằm trên thân, không có cổ
+            low = min(low, .3)
         half = max(a["head"], .12, *(abs(e - a["neckX"]) + .05 for e in eyes[::4])) * 1.1 + min(.15, lean * .7)
         p = (f["x"] - a["neckX"] * h * .7, f["y"], f["z"])
         far = sum((p[k] - row[k]) * (row[3 + k] - row[k]) for k in range(3))
@@ -109,7 +111,13 @@ def _still(spec: dict, act: dict) -> dict:
     def good(u):
         f = int(total * u)
         seen = _heads(spec["camera"][f * 7:f * 7 + 7], [{**a, "f": a["f"][f * n:f * n + n]} for a in spec["actors"]], tall)
-        return sum(w * (s[1] if s else 0) for w, s in zip(weigh, seen)) - abs(u - .62) * .5
+        score = sum(w * (s[1] if s else 0) for w, s in zip(weigh, seen)) - abs(u - .62) * .5
+        for a, w, s in zip(spec["actors"], weigh, seen):
+            p = dict(zip(acting.CHANNELS, a["f"][f * n:f * n + n]))
+            score -= w * .6 * min(1, max(0, math.hypot(p["pitch"], p["roll"]) - 18) / 25)  # đang bơi nằm ngang thì trong một hình tĩnh trông như ngã
+            if s and s[2] and s[1] < .3:  # chỉ thấy một mảng thân, không thấy mặt
+                score -= 3 * max(0, min(1, s[2][2]) - max(0, s[2][0])) * max(0, min(1, s[2][3]) - max(0, s[2][1]))
+        return score
     f = int(total * max((.62, *(i / 25 for i in range(2, 24))), key=good))
     return {**spec, "frames": 1, "camera": spec["camera"][f * 7:f * 7 + 7], "actors": [{**a, "f": a["f"][f * n:f * n + n]} for a in spec["actors"]]}
 

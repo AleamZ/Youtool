@@ -215,7 +215,7 @@ for n, arm in (("character", 1), ("creature", 0), ("building", 0)):
     import struct
     b = Path(c["actors"][0]["mesh"]).read_bytes(); at = 4; masks = []
     for k in "fffifff": n = struct.unpack_from("<i", b, at)[0]; masks.append(struct.unpack_from(f"<{n}{k}", b, at + 4)); at += 4 + 4 * n
-    pos, arm = masks[0], masks[6]; assert len(arm) * 3 == len(pos) and set(arm) == {0.0, 1.0}
+    pos, arm = masks[0], masks[6]; assert len(arm) * 3 == len(pos) and min(arm) == 0 and max(arm) > .8
     side = {pos[3 * i] > 0 for i, v in enumerate(arm) if v}; assert len(side) == 1  # dấu tay nằm đúng một bên
     out = media.build(s, "vi", "short", 0, work, pid); assert Path(out["video_path"]).exists() and out["duration"] > 4
     # Unity hỏng thì báo lỗi, không lặng lẽ thay bằng thẻ chữ

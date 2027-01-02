@@ -261,7 +261,7 @@ def act_shots(script, clips, size, pid, work: Path, lang="") -> dict:
         said, marks = clips[i]
         guess = isinstance(said, float)  # chưa đọc thành tiếng thì đoán theo độ dài câu, miệng để mở
         secs = (said if guess else voice.duration(said)) + .35 + act["pause"]
-        p = acting.perform(act, rigs, secs, tall, () if not act.get("speaker") else [(.5, .2, 1.0)] * int(said * acting.FILM) if guess else voice.lips(said, marks, acting.FILM), lang == "ar")
+        p = acting.perform(act, rigs, secs, tall, () if not act.get("speaker") else [(.5, .2, 1.0) if not any(a["name"] == act["speaker"] and "sad" in a["actions"] for a in act["cast"]) else (.28, -.15, 1.0)] * int(said * acting.FILM) if guess else voice.lips(said, marks, acting.FILM), lang == "ar")
         actors = []
         for a, f in zip(act["cast"], p["cast"]):
             g = rigs[a["model"]]

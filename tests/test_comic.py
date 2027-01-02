@@ -95,3 +95,15 @@ def test_still_shows_whoever_speaks():
         # lời không đè lên mặt người nói
         size = (720, 1280) if tall else (1280, 720); im = Image.new("RGB", size, (90, 150, 190)); x = int((box[0] + box[2]) / 2 * size[0]); y = int((box[1] + box[3]) / 2 * size[1])
         out = comic._talk(im, {"act": act, "narration": "Ôi, đèn lại tắt rồi, mọi người ơi!"}, s, "vi"); assert out.getpixel((min(size[0] - 1, max(0, x)), y)) == (90, 150, 190)
+
+
+def test_still_is_not_taken_mid_swim_and_sad_lines_do_not_smile():
+    g = {**acting.plain_rig((.55, 1, .4)), "body": "mermaid", "mouth": [0, .7, .04]}
+    cast = [{"name": "A", "model": 1, "height": 1.2, "start": "center", "end": "back_left", "actions": ["talk"], "look_at": "camera", "voice": "girl"}]
+    act = {"n": 1, "camera": "wide", "focus": "A", "speaker": "A", "cast": cast, "pause": .3, "place": {"kind": "underwater", "light": "day", "pieces": [], "scatter": []}, "things": []}
+    N, C = len(acting.CHANNELS), acting.CHANNELS
+    def still(a):
+        p = acting.perform(a, {1: g}, 5, False, [(.5, .2, 1.0)] * 140)
+        return dict(zip(C, comic._still({"frames": p["frames"], "width": 16, "height": 9, "camera": p["camera"], "actors": [{"height": 1.2, "f": p["cast"][0], **{k: g[k] for k in ("body", "waist", "neck", "neckX", "head", "eyes", "mouth")}}]}, a)["actors"][0]["f"]))
+    s = still(act); assert abs(s["pitch"]) < 25 and abs(s["roll"]) < 25 and s["smile"] > 0
+    assert still({**act, "cast": [{**cast[0], "actions": ["sad", "talk"]}]})["smile"] < -.3

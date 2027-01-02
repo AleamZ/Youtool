@@ -595,7 +595,7 @@ def _animate(c, by, cam, frames, dt, secs, sea, rnd, lips, speaker):
             for k, val in (("open", loud), ("shape", spoken[1] if spoken else 0.0)):
                 q[k] += (val - q[k]) * still
             q["talk"] = max(q["talk"], still)
-            q["smile"] = q["smile"] * .7 + .15
+            q["smile"] = q["smile"] * .7 + .15 if "sad" not in acts else min(q["smile"], -.6)  # chuyện buồn thì nói cũng không cười
         for side in "lr":
             q[side + "w"] = lifted[side]
             if side in hands:
@@ -694,11 +694,12 @@ def _settle(out, cast, group, close, tall, flip, tight=False, star=""):
         worst = 0.0
         for f, row in rows.items():
             deep = lambda c: sum((c["path"][f][k] - row[k]) * (row[3 + k] - row[k]) for k in range(3))
-            for s in stars:
-                face = faces(row, s, f)
+            for s, _, still in who:
+                mine = 1 if any(s is x for x in stars) else .35 if f in still else 0  # người phụ cũng nên thấy mặt, nhưng nhường người nói
+                face = mine and faces(row, s, f)
                 for c, half, _ in who:
                     if c is not s and face and deep(c) < deep(s) and (b := _seen(row, c["path"][f], half * .8, 0, c["h"], tall)):
-                        worst += max(0, min(face[1], b[1]) - max(face[0], b[0])) * max(0, min(face[3], b[3]) - max(face[2], b[2])) / max(1e-6, (face[1] - face[0]) * (face[3] - face[2]))
+                        worst += mine * max(0, min(face[1], b[1]) - max(face[0], b[0])) * max(0, min(face[3], b[3]) - max(face[2], b[2])) / max(1e-6, (face[1] - face[0]) * (face[3] - face[2]))
         return worst / len(rows)
 
     def cost(zoom, pan, turn=0):
