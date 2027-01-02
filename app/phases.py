@@ -3,7 +3,7 @@ import json
 import threading
 import time
 
-from . import acting, activity, ai, comic, config, db, engine
+from . import acting, activity, ai, comic, config, crew, db, engine
 from .schemas import Knowledge, Plan
 
 LOCK = threading.RLock()
@@ -209,11 +209,16 @@ def outline(pid, most=300) -> list[dict]:
             for f in public(pid)]
 
 
-def make(d, want: str = "") -> int:
-    """Ask the brain for a plan and put it in place."""
-    plan = ai.ask(Plan, engine.rules(d.project), ASK + engine.ABOUT + acting.style_note(d.project) + engine.LEARN + (f"\nYêu cầu của chủ kênh, phải theo: {want}\n" if want.strip() else "")
+def make(d, want: str = "", ordered=True) -> int:
+    """Ask the brain for a plan and put it in place. ordered: the owner asked for it; otherwise it first goes to whoever signs plans, and 0 means it waits."""
+    draft = lambda more="": ai.ask(Plan, engine.rules(d.project), ASK + engine.ABOUT + acting.style_note(d.project) + engine.LEARN + (f"\nYêu cầu của chủ kênh, phải theo: {want}\n" if want.strip() else "")
                   + "Kế hoạch mới thay cho các phase chưa xong; phase đã xong giữ nguyên, không lặp lại.\n"
-                  + engine.data({**context(d), "video_da_co": [v["title"] for v in db.q(f"SELECT title FROM videos WHERE {engine.mine(d)} AND status!='cancelled' ORDER BY id DESC LIMIT 100")]}), "kế hoạch dự án")
+                  + engine.data({**context(d), "video_da_co": [v["title"] for v in db.q(f"SELECT title FROM videos WHERE {engine.mine(d)} AND status!='cancelled' ORDER BY id DESC LIMIT 100")]}) + crew.returned("plan", d) + more, "kế hoạch dự án")
+    plan = draft()
+    if not ordered:
+        plan = crew.clear("plan", d, lambda x: f"{len(x.phases)} phase: " + "; ".join(f.name for f in x.phases), plan, draft, lambda x: x.model_dump())
+        if not plan:
+            return 0
     if db.one("SELECT status FROM projects WHERE id=?", engine.pkey(d))["status"] == "closed":
         return 0
     return replace(engine.pkey(d), plan)
@@ -299,7 +304,7 @@ def public(pid) -> list[dict]:
             busy = ("project_step", s["id"]) in live or any((k, s["video_id"]) in live for k in ("script", "comic", "render")) and s["kind"] == "video"
             if s["kind"] == "video" and s["vs"]:
                 s["now"] = "Đang viết kịch bản" if ("script", s["video_id"]) in live else "Đang vẽ truyện tranh" if ("comic", s["video_id"]) in live else "Đang dựng" if ("render", s["video_id"]) in live else NOW.get(s["vs"], s["vs"])
-                if s["vs"] == "ready" and config.get("require_approval") and not s["approved"]:
+                if s["vs"] == "ready" and crew.needs_ceo({"id": s["video_id"], "status": s["vs"], "approved": s["approved"], "demo": s["demo"]}):
                     s["now"] = "Chờ bạn duyệt"
                 see = comic.waits({"status": s["vs"], "comic": s["comic"], "demo": s["demo"]}) and not busy
                 if see:
