@@ -162,7 +162,8 @@ def style_note(p) -> str:
     return STYLE if style(p).startswith("story") else ""
 
 
-def prompt(v, p, lang, minutes=0) -> str:
+def world(v, p) -> dict:
+    """The product, its characters and its sets, those closest to this video first."""
     from . import engine, local
     about = f"{v['title']} {v['angle']}"
     its = engine.product(p, about)
@@ -170,6 +171,11 @@ def prompt(v, p, lang, minutes=0) -> str:
     want = set(w for w in local._words(about) if len(w) > 2)
     hit = lambda x: -len(want & set(local._words(f"{x['rel'].rsplit('/', 1)[-1]} {x['name']} {x['what']}")))
     its.pop("mo_hinh_3d_trong_san_pham", None)
+    return {"du_an": its, "dien_vien": [row(x) for x in sorted(actors(p["id"]), key=hit)[:60]], "boi_canh": [row(x) for x in sorted(sets(p["id"]), key=hit)[:70]]}
+
+
+def prompt(v, p, lang, minutes=0, around=None) -> str:
+    from . import engine
     size = "8-12 cảnh ngắn, tổng lời nói 80-120 từ, dưới 55 giây" if v["format"] == "short" else f"khoảng {minutes} phút theo yêu cầu của chủ kênh, {max(6, minutes * 4)}-{max(8, minutes * 5)} cảnh, tổng lời nói khoảng {minutes * 140} từ" if minutes else "20-30 cảnh, tổng lời nói 450-800 từ"
     return (f"Viết một phim ngắn 3D bằng {config.LANGS[lang]}: '{v['title']}'. Góc nhìn: {v['angle']}\nĐộ dài: {size}." + STYLE + engine.ABOUT
             + "Cách làm:\n- Chỉ dùng mô hình trong dien_vien làm roles và trong boi_canh làm pieces, scatter; ghi đúng mã.\n"
@@ -181,7 +187,7 @@ def prompt(v, p, lang, minutes=0) -> str:
               "- Cảnh đầu có chuyện xảy ra ngay, không giới thiệu. Đổi máy quay giữa các cảnh: toàn cảnh, hai người, cận mặt, đi theo.\n"
               "- Nhân vật giữ vị trí hợp lý giữa các cảnh liền nhau cùng bối cảnh. Hai nhân vật nói chuyện thì đứng left và right, nhìn nhau.\n"
               "- Tên gọi, tính cách và thế giới theo kien_thuc; không bịa tính năng. Cảnh cuối có lời mời nhẹ nhàng, không đọc liên kết.\n"
-            + engine.data({"du_an": its, "dien_vien": [row(x) for x in sorted(actors(p["id"]), key=hit)[:60]], "boi_canh": [row(x) for x in sorted(sets(p["id"]), key=hit)[:70]]}))
+            + engine.data(around or world(v, p)))
 
 
 def _num(code: str) -> int:

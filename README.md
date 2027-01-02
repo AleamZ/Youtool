@@ -39,6 +39,12 @@ Mở http://localhost:8080 và làm theo trang **Bắt đầu**. Cách này đ�
 
 Sáu bước, mỗi bước tự đánh dấu khi xong: chuẩn bị máy, bộ não AI, giọng đọc, kênh YouTube, mục tiêu, cách đăng. Trên Windows, ffmpeg, Chrome và Blender cài được bằng một nút (qua winget), và đăng nhập gói Claude hoặc ChatGPT cũng mở từ trang này. Bước cuối chọn **Tôi xem và duyệt** hoặc **AI tự đăng hết**.
 
+## Cốt truyện của phim nhân vật 3D
+
+Trước khi viết từng cảnh, AI nghĩ 8 ý tưởng và chấm chúng, chọn một, rồi dựng cốt truyện: ai muốn gì, bị gì chặn, từng bước ngoặt, chi tiết cài trước và lựa chọn ở cao trào. Viết xong có một lượt đọc thử khắt khe; dưới 80 điểm thì viết lại một lần. Cách viết lấy từ bộ hướng dẫn [story-skills](https://github.com/danjdewhurst/story-skills) của Daniel Dewhurst (giấy phép MIT), có sẵn trong `app/story_skills`, dùng được với mọi AI bạn chọn.
+
+Không thích truyện thì mở video và bấm **Viết truyện khác**, hoặc nhắn trong chat. Bản cũ giữ tới khi có bản mới.
+
 ## Xem truyện tranh trước khi dựng
 
 Viết xong kịch bản, YouTool vẽ cả video thành truyện tranh: mỗi cảnh một khung, đúng thứ tự, có lời thoại. Cảnh có nhân vật 3D được chụp bằng Unity, mỗi cảnh một hình; cảnh khác cho thấy thẻ chữ, tư liệu hoặc mô tả hình sẽ tạo. Lúc này chưa đọc lời bằng ElevenLabs và chưa dựng phim.

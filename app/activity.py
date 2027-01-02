@@ -7,7 +7,7 @@ from . import db
 _me = threading.local()
 live: dict[int, dict] = {}  # số việc -> bước đang làm và đã được yêu cầu dừng chưa
 
-WORK = {"script": "Viết kịch bản", "comic": "Vẽ truyện tranh", "render": "Dựng video", "publish": "Đăng video", "project_strategy": "Lập chiến lược", "project_plan": "Lập kế hoạch", "project_step": "Nghiên cứu", "folder_scan": "Tìm file mới trong thư mục",
+WORK = {"script": "Viết kịch bản", "replot": "Viết cốt truyện khác", "comic": "Vẽ truyện tranh", "render": "Dựng video", "publish": "Đăng video", "project_strategy": "Lập chiến lược", "project_plan": "Lập kế hoạch", "project_step": "Nghiên cứu", "folder_scan": "Tìm file mới trong thư mục",
         "folder_look": "Đọc thư mục", "strategy": "Lập chiến lược kênh", "ideas": "Tìm ý tưởng video", "stats": "Lấy số liệu", "report": "Viết báo cáo", "cleanup": "Dọn dẹp", "channel_info": "Cập nhật mô tả kênh"}
 CAST = {"chup": "Chụp nhân vật", "doc": "Xem dáng và khuôn mặt nhân vật", "quay": "Quay thử một cảnh"}
 
@@ -36,7 +36,7 @@ def say(step: str):
 
 
 def project_of(kind, ref) -> int | None:
-    sql = {"script": "SELECT project_id p FROM videos WHERE id=?", "comic": "SELECT project_id p FROM videos WHERE id=?", "render": "SELECT project_id p FROM videos WHERE id=?", "publish": "SELECT v.project_id p FROM outputs o JOIN videos v ON v.id=o.video_id WHERE o.id=?",
+    sql = {"script": "SELECT project_id p FROM videos WHERE id=?", "comic": "SELECT project_id p FROM videos WHERE id=?", "replot": "SELECT project_id p FROM videos WHERE id=?", "render": "SELECT project_id p FROM videos WHERE id=?", "publish": "SELECT v.project_id p FROM outputs o JOIN videos v ON v.id=o.video_id WHERE o.id=?",
            "project_step": "SELECT project_id p FROM steps WHERE id=?", "folder_scan": "SELECT project_id p FROM folders WHERE id=?", "folder_look": "SELECT project_id p FROM folders WHERE id=?",
            "ideas": "SELECT project_id p FROM campaigns WHERE id=?"}.get(kind)
     if kind in ("project_strategy", "project_plan"):
@@ -57,7 +57,7 @@ def stop(pid: int | None = None):
 
 
 def _about(kind, ref) -> str:
-    sql = {"script": "SELECT title t FROM videos WHERE id=?", "comic": "SELECT title t FROM videos WHERE id=?", "render": "SELECT title t FROM videos WHERE id=?", "publish": "SELECT title t FROM outputs WHERE id=?", "project_step": "SELECT title t FROM steps WHERE id=?",
+    sql = {"script": "SELECT title t FROM videos WHERE id=?", "comic": "SELECT title t FROM videos WHERE id=?", "replot": "SELECT title t FROM videos WHERE id=?", "render": "SELECT title t FROM videos WHERE id=?", "publish": "SELECT title t FROM outputs WHERE id=?", "project_step": "SELECT title t FROM steps WHERE id=?",
            "folder_scan": "SELECT path t FROM folders WHERE id=?", "folder_look": "SELECT path t FROM folders WHERE id=?"}.get(kind)
     r = db.one(sql, ref) if sql else None
     return (r["t"] or "") if r else ""
@@ -67,7 +67,7 @@ def _video(kind, ref) -> int | None:
     if kind == "publish":
         r = db.one("SELECT video_id v FROM outputs WHERE id=?", ref)
         return r["v"] if r else None
-    return ref if kind in ("script", "comic", "render") else None
+    return ref if kind in ("script", "replot", "comic", "render") else None
 
 
 KEEP = 5  # số video làm sẵn chờ đăng của mỗi dự án, đủ rồi thì nghỉ

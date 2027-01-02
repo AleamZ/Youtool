@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 from pydantic import ValidationError
 
-from . import activity, acting, ai, comic, config, db, gen, media, studio, unity, version, voice, youtube
+from . import activity, acting, ai, comic, config, craft, db, gen, media, studio, unity, version, voice, youtube
 from .schemas import Ideas, ReportText, Review, Script, Strategy, Translation
 
 LIVE = "('planned','needs_script','needs_translation','scripted','ready')"  # video còn trên đường tới kênh
@@ -453,6 +453,7 @@ def minutes(text: str) -> int:
     return max(1, min(30, aim[-1] if aim else found[-1][1])) if found else 0
 
 
+OWNER = "Yêu cầu của chủ kênh:"  # phần góc nhìn mà chủ kênh tự nói, không bao giờ bị bỏ
 PART = 5  # phút mỗi phần khi viết phim dài
 
 
@@ -488,21 +489,25 @@ def edit_long(p, base: str, old: dict) -> dict:
     return {**old, "shots": shots}
 
 
-def write_story(v, p, want="", old=None) -> tuple:
-    """A short film for the project's own characters, checked like any other script. Their bodies are read here, so rendering needs no AI."""
+def write_story(v, p, want="", old=None, plot=None, avoid="") -> tuple:
+    """A short film for the project's own characters: a plot first, then the shots, then a strict first viewer, checked like any other script. Their bodies are read here, so rendering needs no AI."""
     past = performance(desk_of(v), 10)
     n = (minutes(want) or minutes(v["angle"])) if v["format"] == "long" else 0
     if old and minutes(want) > 6 and len(old["shots"]) < minutes(want) * 3:  # muốn dài hẳn ra thì phải viết lại
         old = None
-    base = acting.prompt(v, p, main_lang(desk_of(v)), n) + ("\nRút kinh nghiệm từ các video trước. " + LEARN + data({"ket_qua": past}) if past else "")
+    lang, around = main_lang(desk_of(v)), acting.world(v, p)
+    plot = plot if old else craft.plan(v, p, around, rules(p), config.LANGS[lang], n, want, avoid)
+    base = acting.prompt(v if old else {**v, "title": plot["title"], "angle": f"{plot['logline']} {v['angle'][v['angle'].find(OWNER):] if OWNER in v['angle'] else '' if avoid else v['angle']}"}, p, lang, n, around) + ("\nRút kinh nghiệm từ các video trước. " + LEARN + data({"ket_qua": past}) if past else "")
     big = old and len(old["shots"]) > 40
     if old:
         base += f"\nĐây là truyện hiện có. Sửa theo yêu cầu của chủ kênh: {want}\nYêu cầu về độ dài được ưu tiên. Giữ nguyên từng chữ những cảnh không bị yêu cầu đổi.\n" + ("" if big else data(old))
-    elif want:
-        base += f"\nYêu cầu của chủ kênh, phải theo: {want}\n"
+    else:
+        base += craft.brief(plot) + (f"\nYêu cầu của chủ kênh, phải theo: {want}\n" if want else "")
     s = acting.script(edit_long(p, base, old) if big else long_story(v, p, base, n) if n > 6 and not old else ai.ask(acting.Story, rules(p), base, "truyện 3D").model_dump(), p["id"])
     r = review(v, s)
-    if not r.ok and not old:
+    seen = None if old else craft.judge(rules(p), s, plot)
+    if seen and (not r.ok or seen.score < craft.GOOD):
+        r.issues = [*([] if r.ok else r.issues), *(f"Cảnh {x.shot}: {x.wrong} Sửa: {x.fix}" if x.shot else f"{x.wrong} Sửa: {x.fix}" for x in seen.flaws)]
         k = max(1, len(s["story"]["shots"]) * PART // max(n, 1))
         s = acting.script(long_story(v, p, base, n, r.issues, [s["story"]["shots"][i:i + k] for i in range(0, len(s["story"]["shots"]), k)]) if n > 6 else ai.ask(acting.Story, rules(p), base + "\nBản trước bị trả lại, hãy viết lại và sửa hết các lỗi:\n" + data({"ban_truoc": s["story"], "loi": r.issues}), "sửa truyện 3D").model_dump(), p["id"])
         r = review(v, s)
@@ -511,6 +516,7 @@ def write_story(v, p, want="", old=None) -> tuple:
             acting.rig(p["id"], n)
         except ai.CapReached:
             break  # lúc dựng sẽ đọc tiếp
+    s["plot"] = plot
     return s, r
 
 
@@ -1049,7 +1055,7 @@ def rewrite(vid, want: str) -> str:
     if not v["script"]:
         if v["status"] not in ("planned", "needs_script", "failed"):
             raise ValueError("Video này không sửa được nữa")
-        ask = f"\nYêu cầu của chủ kênh: {want[:4000]}"
+        ask = f"\n{OWNER} {want[:4000]}"
         db.update("videos", vid, angle=v["angle"][:max(500, 6000 - len(ask))] + ask)
         for j in db.q("SELECT id FROM jobs WHERE status='running' AND kind='script' AND ref=?", vid):  # đang viết theo ý cũ thì viết lại
             if j["id"] in activity.live:
@@ -1060,7 +1066,7 @@ def rewrite(vid, want: str) -> str:
     old = db.loads(v["script"])["main"]
     p = desk_of(v).project
     if p and (old.get("story") or acting.style(p) == "story"):
-        s, r = write_story(v, p, want, acting.told(old) if old.get("story") else None)
+        s, r = write_story(v, p, want, acting.told(old) if old.get("story") else None, old.get("plot"))
         if not r.ok:
             raise ValueError("Bản sửa chưa đạt kiểm duyệt nên chưa áp dụng: " + "; ".join(r.issues)[:250])
         replace_script(vid, s, r, v["script"])
@@ -1076,6 +1082,36 @@ def rewrite(vid, want: str) -> str:
         return f"Đã sửa kịch bản video #{vid}" + ((f", {redo(vid)}" if comic.first(db.one("SELECT * FROM videos WHERE id=?", vid)) else ", đang dựng lại cảnh đã đổi") if again else "")
     replace_script(vid, s, r, v["script"])
     return f"Đã viết lại kịch bản video #{vid}, {redo(vid)}"
+
+
+def replot(vid, want="") -> str:
+    """Throw the plot away and write a different film in its place. What exists stays until the new one is ready."""
+    v = db.one("SELECT * FROM videos WHERE id=?", vid)
+    p = v and desk_of(v).project
+    if not p or acting.style(p) != "story":
+        raise ValueError("Chỉ phim do nhân vật 3D diễn mới viết lại cốt truyện được")
+    if not v["script"]:
+        return rewrite(vid, want or "Viết một cốt truyện thật hay")
+    if v["status"] not in EDITABLE:
+        raise ValueError("Video này không viết lại được nữa")
+    if busy(vid):
+        raise ValueError("Video đang được dựng hoặc đang đăng. Hãy thử lại sau vài phút")
+    db.run("DELETE FROM jobs WHERE kind IN('replot','comic','render') AND ref=? AND status IN('queued','failed')", vid)
+    db.update("videos", vid, replot=want.strip()[:4000] or "-")
+    db.hurry("replot", vid)
+    db.log(f"Viết cốt truyện khác cho video #{vid}: {v['title']}")
+    return f"Video #{vid}: cốt truyện mới {soon(desk_of(v))}. Bản cũ giữ tới khi có bản mới"
+
+
+def job_replot(vid):
+    v = db.one("SELECT * FROM videos WHERE id=?", vid)
+    if not v or not v["replot"] or not v["script"] or v["status"] not in EDITABLE:
+        return
+    old = db.loads(v["script"])["main"]
+    was = json.dumps(old["plot"], ensure_ascii=False) if old.get("plot") else f"{old['title']}. {old['description'][:600]}\n" + " / ".join(c["narration"][:90] for c in old["scenes"][::max(1, len(old["scenes"]) // 20)])
+    s, r = write_story(v, desk_of(v).project, "" if v["replot"] == "-" else v["replot"], avoid=was)
+    replace_script(vid, s, r, v["script"])
+    db.update("videos", vid, replot="")
 
 
 def redo(vid) -> str:

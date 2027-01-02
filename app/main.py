@@ -478,6 +478,8 @@ def video_action(vid: int, action: str):
         engine.posted_by_hand(vid)
     elif action == "restage":
         engine.restage(vid)
+    elif action == "replot":
+        told = engine.replot(vid)
     elif action == "dubbed":
         db.run("UPDATE outputs SET status='done' WHERE video_id=? AND kind='dub'", vid)
     else:

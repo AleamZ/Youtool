@@ -1,0 +1,2 @@
+Copied from https://github.com/danjdewhurst/story-skills at commit 4ad98b718e5788496a62898fcc2ddf3cc2742de0 (MIT, see LICENSE).
+Only the Markdown guides are included. The story.js command line tool is not: YouTool never runs code from that project.

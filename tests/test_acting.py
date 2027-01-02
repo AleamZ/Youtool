@@ -33,6 +33,9 @@ def sea(world, tmp_path, monkeypatch):
     asked = []
     def call(provider, system, prompt, schema, note, images=()):
         asked.append((note, prompt, [Image.open(p).size for p in images]))
+        if note == "ý tưởng truyện": return json.dumps({"options": [IDEA] * 5, "best": 2, "genre": "comedy"})
+        if note == "cốt truyện": return json.dumps(PLOT)
+        if note == "đọc thử truyện": return json.dumps({"score": 90, "stops_at": 0, "flaws": []})
         if "truyện" in note: return json.dumps(STORY)
         if note == "duyệt nội dung": return json.dumps({"ok": True, "score": 90, "issues": []})
         if note == "đọc dáng nhân vật": return json.dumps({"front": 2, "body": "mermaid", "waist": 40, "neck": 62, "head_x": 50, "head_half": 15})
@@ -44,6 +47,12 @@ def sea(world, tmp_path, monkeypatch):
         db.insert("files", id=n, project_id=pid, folder_id=fo, rel=f"A/{role}.fbx", kind="model", size=1, mtime=1, state="done", name=role, what="x", use=4, role=role)
     yield pid, asked, tmp_path / "6000.6.9f1/act.json"
     unity.last.update(error="", at=0.0)
+
+
+IDEA = {"what_if": "Nếu như đèn biết nói", "hero_wants": "giữ đèn sáng", "against": "bóng tối", "choice": "đèn hay bạn", "surprise": "đèn sợ tối", "score": 82, "weak": "hơi ngắn"}
+PLOT = {"title": "Đèn sợ tối", "logline": "Gaya phải giữ chiếc đèn sợ tối sáng qua đêm hội.", "idea": "Lòng tốt thắng vì Gaya dám tắt đèn", "counter": "Ánh sáng phải giữ bằng mọi giá", "effect": "ấm",
+        "people": [{"name": n, "model": "m1", "wants": "đèn sáng", "flaw": "khoe", "belief": "", "learns": "", "talks": "câu ngắn"} for n in ("Gaya", "Ông Cua")],
+        "turns": [{"goal": "giữ đèn", "happens": f"Chuyện {i}", "outcome": o, "feeling": "hồi hộp"} for i, o in enumerate(("no", "yes-but", "no-and", "yes"))], "planted": [{"plant": "đèn nháy", "payoff": "đèn sợ"}], "climax": "Gaya tắt đèn", "ending": "Cả làng thành đèn"}
 
 
 def video(pid, **k):

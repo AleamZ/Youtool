@@ -18,6 +18,7 @@ HELP = {
     "video_add": "thêm video vào lịch: id = số dự án hoặc 0, title, text = góc nhìn, format long/short, value = giờ đăng nếu chủ kênh nêu",
     "video_read": "đọc kịch bản và chi tiết: id",
     "video_rewrite": "sửa kịch bản: id, text = yêu cầu sửa, ghi đủ ý của chủ kênh kể cả độ dài theo phút. Video chưa có kịch bản thì bắt đầu viết ngay theo yêu cầu này",
+    "video_replot": "bỏ cốt truyện hiện tại và viết một truyện khác hẳn cho phim nhân vật 3D: id, text = ý muốn của chủ kênh nếu có. Dùng khi họ chê truyện dở hoặc muốn truyện khác; chỉ sửa vài chỗ thì dùng video_rewrite",
     "rush": "làm ngay, trước mọi việc khác và không đợi gần ngày đăng; giờ đăng giữ nguyên: key = video hoặc step, id = số video hoặc số bước",
     "comic_draw": "vẽ truyện tranh xem trước cho video đã có kịch bản: id. Video mới tự có truyện tranh, không cần gọi",
     "comic_ok": "chủ kênh đã xem truyện tranh và nói rõ là đồng ý dựng video: id. Muốn sửa truyện thì dùng video_rewrite",
@@ -45,14 +46,14 @@ HELP = {
     "report": "viết báo cáo ngay", "stats": "lấy số liệu mới ngay",
     "pause": "tạm dừng mọi việc", "start": "chạy tiếp",
 }
-NAMES = {"project_add": "Tạo dự án", "video_add": "Thêm video", "video_read": "Đọc video", "video_rewrite": "Sửa kịch bản", "video_title": "Đổi tiêu đề", "rush": "Làm ngay", "comic_draw": "Vẽ truyện tranh", "comic_ok": "Dựng video theo truyện tranh", "video_time": "Đổi giờ đăng",
+NAMES = {"project_add": "Tạo dự án", "video_add": "Thêm video", "video_read": "Đọc video", "video_rewrite": "Sửa kịch bản", "video_replot": "Viết cốt truyện khác", "video_title": "Đổi tiêu đề", "rush": "Làm ngay", "comic_draw": "Vẽ truyện tranh", "comic_ok": "Dựng video theo truyện tranh", "video_time": "Đổi giờ đăng",
          "video_approve": "Duyệt đăng video", "video_cancel": "Hủy video", "goal_add": "Thêm mục tiêu", "goal_close": "Kết thúc mục tiêu", "setting": "Đổi cài đặt",
          "strategy": "Lập lại chiến lược", "plan": "Lập kế hoạch", "phase_add": "Thêm phase", "phase_start": "Chạy phase", "phase_drop": "Bỏ phase", "step_add": "Thêm bước",
          "step_drop": "Bỏ bước", "note_save": "Ghi kiến thức", "look_up": "Xem thông tin dự án", "file_find": "Tìm trong máy", "file_read": "Đọc file", "attach_read": "Đọc tệp", "attach_save": "Lưu tệp vào dự án", "folder_add": "Cho AI đọc thư mục", "report": "Viết báo cáo", "stats": "Lấy số liệu", "pause": "Tạm dừng", "start": "Chạy tiếp"}
 
 
 class Action(M):
-    do: Literal["project_add", "video_add", "video_read", "video_rewrite", "video_title", "rush", "comic_draw", "comic_ok", "video_time", "video_approve", "video_cancel", "goal_add", "goal_close", "setting",
+    do: Literal["project_add", "video_add", "video_read", "video_rewrite", "video_replot", "video_title", "rush", "comic_draw", "comic_ok", "video_time", "video_approve", "video_cancel", "goal_add", "goal_close", "setting",
                 "strategy", "plan", "phase_add", "phase_start", "phase_drop", "step_add", "step_drop", "note_save", "look_up", "file_find", "file_read", "attach_read", "attach_save", "folder_add", "report", "stats", "pause", "start"]
     id: int = Field(description="Số của video, mục tiêu, dự án, phase, bước hoặc ghi chú, tùy việc; 0 nếu không dùng")
     title: str = Field(description="'' nếu không dùng")
@@ -200,6 +201,8 @@ def perform(a: dict, ch, where="0") -> str:
         return json.dumps({k: v for k, v in mcp_server.get_video(n).items() if k != "channel_id"}, ensure_ascii=False)[:30000]
     if do == "video_rewrite":
         return engine.rewrite(n, a["text"])
+    if do == "video_replot":
+        return engine.replot(n, a["text"])
     if do == "video_title":
         if v["script"]:
             engine.edit_video(n, "", {"title": a["title"]})

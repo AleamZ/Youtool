@@ -113,6 +113,7 @@ class Script(M):
     realistic_ai: bool = Field(description="True nếu có cảnh AI trông như thật cần khai báo với YouTube")
     scenes: list[Scene]
     story: SkipJsonSchema[dict | None] = None  # truyện gốc, để sửa lại theo yêu cầu
+    plot: SkipJsonSchema[dict | None] = None  # cốt truyện mà truyện được viết theo
 
     @model_validator(mode="after")
     def size(self):
